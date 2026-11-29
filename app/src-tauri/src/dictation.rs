@@ -501,10 +501,11 @@ pub async fn dictation_stop(
                         delivery_target,
                         &delivered_text,
                     );
-                    if status.sent {
-                        if let Some(pid) = delivery::process_id(delivery_target) {
-                            crate::learning::observe(&worker_app, pid, &delivered_text);
-                        }
+                    // Windows and Chromium can accept the insertion before UI Automation
+                    // confirms it. Let the observer verify the actual field contents instead
+                    // of suppressing learning on a false-negative delivery acknowledgement.
+                    if let Some(pid) = delivery::process_id(delivery_target) {
+                        crate::learning::observe(&worker_app, pid, &delivered_text);
                     }
                     status
                 } else {

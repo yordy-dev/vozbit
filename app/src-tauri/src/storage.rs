@@ -668,6 +668,49 @@ pub async fn dictionary_delete(app: AppHandle, term: String) -> Result<(), Strin
     .map_err(|error| format!("El borrado del término terminó inesperadamente: {error}"))?
 }
 
+#[tauri::command]
+pub async fn dictionary_apply_removals(
+    app: AppHandle,
+    saved_terms: Vec<String>,
+    suggestion_terms: Vec<String>,
+) -> Result<(), String> {
+    if saved_terms.len() + suggestion_terms.len() > 500
+        || saved_terms.iter().chain(&suggestion_terms).any(|term| {
+            term.trim().is_empty()
+                || term.chars().count() > 80
+                || term.chars().any(char::is_control)
+        })
+    {
+        return Err("La selección de términos no es válida".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut connection = open(&app)?;
+        let tx = connection
+            .transaction()
+            .map_err(|error| error.to_string())?;
+        for term in saved_terms {
+            tx.execute(
+                "DELETE FROM learned_aliases WHERE replacement=?1 OR term=?1",
+                [&term],
+            )
+            .map_err(|error| error.to_string())?;
+            tx.execute("DELETE FROM auto_learned_words WHERE term=?1", [&term])
+                .map_err(|error| error.to_string())?;
+            tx.execute("DELETE FROM dictionary_meta WHERE term=?1", [&term])
+                .map_err(|error| error.to_string())?;
+            tx.execute("DELETE FROM dictionary WHERE term=?1", [&term])
+                .map_err(|error| error.to_string())?;
+        }
+        for term in suggestion_terms {
+            tx.execute("DELETE FROM suggestions WHERE term=?1", [&term])
+                .map_err(|error| error.to_string())?;
+        }
+        tx.commit().map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("La actualización del diccionario terminó inesperadamente: {error}"))?
+}
+
 fn apply_entries(entries: &[DictionaryEntry], text: &str) -> Result<DictionaryPreview, String> {
     if entries.is_empty() {
         return Ok(DictionaryPreview {
@@ -768,7 +811,31 @@ pub(crate) fn save_auto_learned_word(
         return Err("La corrección no es una palabra aprendible".into());
     }
     let mut connection = open(app)?;
-    save_auto_learned_word_in_connection(&mut connection, observed, correct)
+    save_auto_learned_word_in_connection(&mut connection, observed, correct)?;
+    let stored_word: Option<(String, String, i64)> = connection
+        .query_row(
+            "SELECT d.replacement,coalesce(m.source,''),coalesce(m.enabled,0) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE d.term=?1",
+            [correct],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| format!("No se pudo verificar la palabra aprendida: {error}"))?;
+    let stored_alias: Option<String> = connection
+        .query_row(
+            "SELECT replacement FROM learned_aliases WHERE term=?1",
+            [observed],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("No se pudo verificar la corrección aprendida: {error}"))?;
+    if stored_word
+        .as_ref()
+        .is_none_or(|(replacement, _, enabled)| replacement != correct || *enabled != 1)
+        || stored_alias.as_deref() != Some(correct)
+    {
+        return Err("La corrección no pudo confirmarse después de guardarla".into());
+    }
+    Ok(())
 }
 
 fn safe_learned_word(observed: &str, correct: &str) -> bool {

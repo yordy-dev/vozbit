@@ -60,6 +60,7 @@ export function SettingsPanel(p: Props) {
   const [hasAudio, setHasAudio] = useState(false);
   const [opacityDraft, setOpacityDraft] = useState(p.settings.overlay_opacity);
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const busyRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const whisperReady = Boolean(p.model?.available && p.model.sha256_ok && p.model.engine_available && p.model.vad_sha256_ok);
@@ -134,7 +135,7 @@ export function SettingsPanel(p: Props) {
         }}
       />
       <button type="button" disabled={busy || candidate === status?.shortcut} onClick={() => void actionTask(action, candidate)}>Guardar</button>
-      <button type="button" disabled={busy} title={`Restaurar ${shortcutDefaults[action]}`} aria-label={`Restaurar ${label}`} onClick={() => { const next = shortcutDefaults[action]; setShortcutCandidates(current => ({ ...current, [action]: next })); void actionTask(action, next); }}>↺</button>
+      <button type="button" disabled={busy} title={`Restaurar ${shortcutDefaults[action]}`} aria-label={`Restaurar ${label}`} onClick={() => { const next = shortcutDefaults[action]; setShortcutCandidates(current => ({ ...current, [action]: next })); void actionTask(action, next); }}><Icon name="rotate-ccw" size={15}/></button>
     </div>;
   };
 
@@ -236,14 +237,14 @@ export function SettingsPanel(p: Props) {
         <h2 className="vt-settings-group-label">RESPALDO</h2><div className="surface settings-card">
           <Row title="Crear respaldo local" hint="Guarda configuración, historial y diccionario en la carpeta local de Vozbit. El archivo puede contener texto sensible."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => { const backup = await createDataBackup(); return `Respaldo creado: ${backup.history_entries} textos y ${backup.dictionary_entries} reglas · ${backup.path}`; })}>Crear respaldo</button></Row>
         </div>
-        <details className="settings-extra"><summary>Diagnóstico local <span>Avanzado</span></summary><div className="surface settings-card" aria-label="Diagnóstico local sin contenido del dictado">
+        <div className={`settings-extra ${diagnosticsOpen ? "is-open" : ""}`}><button className="settings-extra-trigger" type="button" aria-expanded={diagnosticsOpen} onClick={() => setDiagnosticsOpen((open) => !open)}>Diagnóstico local <span>Avanzado</span><Icon name="chevron-down" size={16}/></button>{diagnosticsOpen && <div className="surface settings-card" aria-label="Diagnóstico local sin contenido del dictado">
           <Row title="Atajos globales"><span className="diagnostic-value">{p.shortcuts ? `${Object.values(p.shortcuts).filter(item => item.registered).length} de 4 activos` : "Comprobando"}</span></Row>
           <Row title="Modelo y voz"><span className="diagnostic-value">{(p.settings.transcription_engine === "parakeet_ultra" ? parakeetReady : whisperReady) ? "Modelo y detector listos" : "Revisar modelo o detector"}</span></Row>
           <Row title="Último dictado" hint="Solo métricas de esta sesión; aquí no se muestra audio ni texto."><span className="diagnostic-value">{p.lastResult ? `${p.lastResult.captured_seconds.toFixed(1)} s de audio · ${(p.lastResult.post_release_ms / 1000).toFixed(1)} s desde soltar · ${(p.lastResult.transcript.inference_ms / 1000).toFixed(1)} s de motor · ${p.lastResult.prefetched_segments} fragmentos anticipados · ${p.lastResult.dropped_chunks} fragmentos perdidos` : "Sin dictados en esta sesión"}</span></Row>
           <Row title="Almacenamiento y temporales" hint="No incluye audio ni texto dictado."><button className="soft-button" type="button" disabled={busy} onClick={() => void diagnose()}>Ejecutar diagnóstico</button></Row>
           <Row title="Informe para soporte" hint="Guarda versión, recursos y códigos técnicos. Nunca incluye el audio ni el texto dictado."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => `Informe guardado: ${await exportDiagnostics()}`)}>Guardar informe</button></Row>
           {diagnostics && <div className="diagnostic-report" role="status"><p>Vozbit {diagnostics.app_version} · {diagnostics.os_version} · {diagnostics.architecture} · {diagnostics.logical_processors} procesadores lógicos</p><p>{Math.round(diagnostics.available_memory_bytes / 1024 / 1024)} MiB de memoria disponibles · CPU: {diagnostics.cpu_features.join(", ") || "características estándar"}</p>{diagnostics.checks.map(item => <p key={item.id} className={item.status === "ok" ? "ready" : item.status === "warning" ? "warning" : "problem"}><strong>{item.status === "ok" ? "Correcto" : item.status === "warning" ? "Aviso" : "Revisar"}</strong> · {item.detail}</p>)}{diagnostics.stale_files_removed > 0 && <p>Se limpiaron {diagnostics.stale_files_removed} archivos temporales antiguos.</p>}</div>}
-        </div></details>
+        </div>}</div>
         <p className="vt-privacy-note">{p.settings.private_mode ? "Modo privado activo: no se guarda historial, aprendizaje ni audio para reprocesar." : "Todo permanece en este equipo. El último audio se conserva en memoria para reprocesarlo y desaparece al salir."}</p>
       </section>
 

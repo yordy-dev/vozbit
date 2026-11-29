@@ -9,6 +9,9 @@ const files = Object.fromEntries(await Promise.all([
   "src-tauri/src/shortcut.rs",
   "src-tauri/src/lib.rs",
   "src/App.tsx",
+  "src/DictionaryPanel.tsx",
+  "src/HistoryPanel.tsx",
+  "src/Icons.tsx",
   "src/SettingsPanel.tsx",
   "src/redesign.css",
   "src/overlay-refined.css",
@@ -25,6 +28,7 @@ assert(files["src-tauri/src/delivery.rs"].includes("FocusVerification::Matched =
 assert(files["src-tauri/src/delivery.rs"].includes("code: Option<String>"), "Faltan códigos estables de entrega");
 assert(files["src-tauri/src/dictation.rs"].includes("request_shutdown"), "Falta limpieza de sesión al salir");
 assert(files["src-tauri/src/learning.rs"].includes("OBSERVATION_LIMIT: Duration = Duration::from_secs(30)"), "La observación no coincide con los 30 segundos documentados");
+assert(files["src-tauri/src/dictation.rs"].includes("crate::learning::observe(&worker_app, pid, &delivered_text)") && !files["src-tauri/src/dictation.rs"].includes("if status.sent {\n                        if let Some(pid)"), "El aprendizaje todavía depende de una confirmación visual que puede fallar en Chromium");
 assert(files["src-tauri/src/learning.rs"].includes("OBSERVE_SHA256") && files["src-tauri/src/learning.rs"].includes("DIFF_SHA256"), "Los scripts de aprendizaje no verifican integridad");
 assert(files["src-tauri/src/storage.rs"].includes("private_mode"), "Falta modo privado en almacenamiento");
 assert(files["src-tauri/src/storage.rs"].includes("PRAGMA quick_check(1)"), "Falta comprobación de la base local");
@@ -37,7 +41,15 @@ assert(files["src-tauri/src/lib.rs"].includes("tauri_plugin_single_instance::ini
 assert(files["src-tauri/src/lib.rs"].includes("database_quick_check(app.handle())"), "El arranque no comprueba la integridad de la base local");
 assert(files["src/App.tsx"].includes("settings.auto_save && !settings.private_mode"), "El frontend puede guardar durante modo privado");
 assert(files["src/SettingsPanel.tsx"].includes("Ejecutar diagnóstico") && files["src/SettingsPanel.tsx"].includes("Crear respaldo"), "Faltan acciones de diagnóstico o respaldo");
-assert(files["src/App.tsx"].includes("vt-home-actions"), "Las acciones de dictado no aparecen en Inicio");
+assert(!files["src/App.tsx"].includes("vt-last-result"), "Inicio todavía muestra el bloque Último dictado");
+assert(!files["src/App.tsx"].includes("vt-home-actions"), "Inicio todavía muestra acciones manuales de dictado");
+assert(files["src/App.tsx"].includes("vt-recovery-card"), "Inicio no conserva una recuperación contextual cuando falla la entrega");
+assert(!files["src/DictionaryPanel.tsx"].includes("Probar una frase"), "Diccionario todavía muestra la prueba de frases");
+assert(!files["src/DictionaryPanel.tsx"].includes("Aprender al corregir"), "Diccionario todavía duplica el control de aprendizaje");
+assert(files["src/DictionaryPanel.tsx"].includes("Guardar cambios") && files["src/DictionaryPanel.tsx"].includes("Cancelar"), "Diccionario no confirma los retiros pendientes");
+assert(!files["src/DictionaryPanel.tsx"].includes(">Editar<") && !files["src/DictionaryPanel.tsx"].includes(">Desactivar<"), "Diccionario conserva acciones que el usuario pidió retirar");
+assert(!files["src/HistoryPanel.tsx"].includes("<details"), "Historial todavía usa un menú details nativo");
+assert(files["src/Icons.tsx"].includes('"arrow-left"') && files["src/Icons.tsx"].includes('"rotate-ccw"'), "Faltan iconos coherentes para navegación y restablecimiento");
 assert(files["src/SettingsPanel.tsx"].includes("<Icon name={item.icon}"), "Las categorías de Configuración no tienen apoyo visual");
 assert(files["src/App.tsx"].includes("data-theme={settings.theme}"), "El tema guardado no se aplica a la interfaz");
 assert(["system", "light", "dark", "contrast"].every(theme => files["src/SettingsPanel.tsx"].includes(`[\"${theme}\"`)), "Faltan variantes de tema en Apariencia");

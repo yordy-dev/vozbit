@@ -257,6 +257,7 @@ pub fn run() {
             storage::dictionary_list,
             storage::dictionary_upsert,
             storage::dictionary_delete,
+            storage::dictionary_apply_removals,
             storage::dictionary_preview,
             storage::dictionary_suggestions,
             storage::dictionary_review,

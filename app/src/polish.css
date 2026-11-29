@@ -15,12 +15,7 @@
 .overlay-shell.state-done{border-color:rgba(140,228,170,.72)}
 .overlay-shell{backdrop-filter:blur(6px)}
 @media (prefers-reduced-motion:reduce){.working-dot,.overlay-shell.state-processing .overlay-wave i{animation:none!important}}
-.settings-extra summary:focus-visible{outline:2px solid #299f42;outline-offset:2px}
+.settings-extra-trigger:focus-visible{outline:2px solid #299f42;outline-offset:2px}
 .settings-extra{margin-top:20px}
-.settings-extra summary{display:flex;align-items:center;justify-content:space-between;gap:14px;cursor:pointer;border:1px solid var(--border);border-radius:12px;background:#fff;padding:14px 19px;color:#244239;font-size:13px;font-weight:600;list-style:none}
-.settings-extra summary::-webkit-details-marker{display:none}
-.settings-extra summary::after{content:"▾";color:#547268;font-size:17px}
-.settings-extra[open] summary{border-radius:12px 12px 0 0;border-bottom:0}
-.settings-extra[open] summary::after{content:"▴"}
-.settings-extra summary span{margin-left:auto;color:#778781;font-size:11px;font-weight:400}
+.settings-extra-trigger{display:flex;align-items:center;width:100%;gap:14px;cursor:pointer;border:1px solid var(--border);border-radius:12px;background:#fff;padding:14px 19px;color:#244239;font-size:13px;font-weight:600}.settings-extra-trigger span{margin-left:auto;color:#778781;font-size:11px;font-weight:400}.settings-extra-trigger .ui-icon{transition:transform .16s}.settings-extra.is-open .settings-extra-trigger{border-radius:12px 12px 0 0;border-bottom:0}.settings-extra.is-open .settings-extra-trigger .ui-icon{transform:rotate(180deg)}
 .settings-extra .settings-card{border-radius:0 0 12px 12px}

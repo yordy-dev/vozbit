@@ -102,7 +102,8 @@ try {
     await capture(`apariencia-${theme}`);
     await click("document.querySelector('button[aria-label=\"Volver\"]')", "Volver");
     const home = await inspectScreen(`Inicio ${theme}`);
-    assert(home.bodyText.includes("Micrófono") && home.bodyText.includes("Motor local") && home.bodyText.includes("Último dictado"), `Inicio ${theme}: faltan controles principales`);
+    assert(home.bodyText.includes("Micrófono") && home.bodyText.includes("Motor local") && !home.bodyText.includes("Último dictado"), `Inicio ${theme}: estructura principal incorrecta`);
+    assert(!home.bodyText.includes("Probar dictado aquí") && !home.bodyText.includes("Recuperar último texto"), `Inicio ${theme}: conserva acciones retiradas`);
     await capture(`inicio-${theme}`);
     report.themes[theme] = { appearanceControls: appearance.controls, homeControls: home.controls };
   }

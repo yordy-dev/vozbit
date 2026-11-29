@@ -119,6 +119,10 @@ export async function deleteDictionary(term: string): Promise<void> {
   return invoke<void>("dictionary_delete", { term });
 }
 
+export async function applyDictionaryRemovals(savedTerms: string[], suggestionTerms: string[]): Promise<void> {
+  return invoke<void>("dictionary_apply_removals", { savedTerms, suggestionTerms });
+}
+
 export async function previewDictionary(text: string): Promise<DictionaryPreview> {
   return invoke<DictionaryPreview>("dictionary_preview", { text });
 }

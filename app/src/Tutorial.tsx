@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { VoiceTextLogo } from "./Icons";
+import { Icon, VoiceTextLogo } from "./Icons";
 import "./tutorial.css";
 
 type TourView = "home" | "settings" | "dictionary";
@@ -97,7 +97,7 @@ export function Tutorial({ theme, navigate, finish }: { theme: Theme; navigate: 
     return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); window.clearTimeout(lateTimer); window.removeEventListener("resize", update); window.removeEventListener("scroll", update, true); };
   }, [started, step]);
 
-  if (!started) return <div className="tour-layer" data-theme={theme} ref={dialog} role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-description"><div className="tour-scrim"/><div className="tour-welcome" ref={welcome}><button className="tour-close" type="button" aria-label="Omitir tutorial" onClick={finish}>×</button><span className="tour-eyebrow">BIENVENIDO A VOZBIT</span><div className="tour-mark"><VoiceTextLogo/></div><h2 id="tour-title" tabIndex={-1}>Tu voz, donde escribes</h2><p id="tour-description">Cinco pasos breves para dictar, elegir el atajo y enseñar tus palabras. No cambiaremos tus ajustes.</p><div className="tour-actions"><button className="tour-link" type="button" onClick={finish}>Entrar sin tutorial</button><button className="tour-primary" type="button" onClick={() => setStarted(true)}>Ver recorrido <span aria-hidden="true">→</span></button></div></div></div>;
+  if (!started) return <div className="tour-layer" data-theme={theme} ref={dialog} role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-description"><div className="tour-scrim"/><div className="tour-welcome" ref={welcome}><button className="tour-close" type="button" aria-label="Omitir tutorial" onClick={finish}>×</button><span className="tour-eyebrow">BIENVENIDO A VOZBIT</span><div className="tour-mark"><VoiceTextLogo/></div><h2 id="tour-title" tabIndex={-1}>Tu voz, donde escribes</h2><p id="tour-description">Cinco pasos breves para dictar, elegir el atajo y enseñar tus palabras. No cambiaremos tus ajustes.</p><div className="tour-actions"><button className="tour-link" type="button" onClick={finish}>Entrar sin tutorial</button><button className="tour-primary" type="button" onClick={() => setStarted(true)}>Ver recorrido <Icon name="arrow-right" size={15}/></button></div></div></div>;
 
   const current = steps[step];
   const placement = placeCard(box, Math.min(size.width, window.innerWidth - 24), size.height);
@@ -107,7 +107,7 @@ export function Tutorial({ theme, navigate, finish }: { theme: Theme; navigate: 
     <div className="tour-card" ref={card} style={{ left: placement.left, top: placement.top }}>
       <div className="tour-card-top"><span>PASO {step + 1} DE {steps.length}</span><div className="tour-dots" aria-hidden="true">{steps.map((_, index) => <span key={index} className={index === step ? "active" : ""}/>)}</div><button className="tour-close" type="button" aria-label="Omitir tutorial" onClick={finish}>×</button></div>
       <h2 id="tour-title" tabIndex={-1}>{current.title}</h2><p id="tour-description">{current.text}</p>
-      <div className="tour-actions"><button className="tour-link" type="button" onClick={finish}>Omitir</button><button className="tour-secondary" type="button" onClick={() => step ? setStep(step - 1) : setStarted(false)}>Anterior</button><button className="tour-primary" type="button" onClick={() => step === steps.length - 1 ? finish() : setStep(step + 1)}>{step === steps.length - 1 ? "Listo" : "Siguiente"} <span aria-hidden="true">→</span></button></div>
+      <div className="tour-actions"><button className="tour-link" type="button" onClick={finish}>Omitir</button><button className="tour-secondary" type="button" onClick={() => step ? setStep(step - 1) : setStarted(false)}>Anterior</button><button className="tour-primary" type="button" onClick={() => step === steps.length - 1 ? finish() : setStep(step + 1)}>{step === steps.length - 1 ? "Listo" : "Siguiente"} <Icon name="arrow-right" size={15}/></button></div>
     </div>
   </div>;
 }

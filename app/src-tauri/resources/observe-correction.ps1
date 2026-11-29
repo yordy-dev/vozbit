@@ -126,13 +126,26 @@ function Find-TargetElement([int]$targetPid, [string]$dictated) {
     $elements = [System.Collections.Generic.List[object]]::new()
     $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
     if ($null -ne $focused -and $focused.Current.ProcessId -eq $targetPid) { $elements.Add($focused) }
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
-        $targetPid)
-    foreach ($candidate in [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-        [System.Windows.Automation.TreeScope]::Descendants,
-        $condition)) {
-        $elements.Add($candidate)
+    $process = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+    $windowRoot = if ($null -ne $process -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
+        [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+    } else { $null }
+    if ($null -ne $windowRoot) {
+        $elements.Add($windowRoot)
+        foreach ($candidate in $windowRoot.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)) {
+            if ($candidate.Current.ProcessId -eq $targetPid) { $elements.Add($candidate) }
+        }
+    } else {
+        $condition = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
+            $targetPid)
+        foreach ($candidate in [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            $condition)) {
+            $elements.Add($candidate)
+        }
     }
     $best = $null
     foreach ($candidate in $elements) {
@@ -164,6 +177,40 @@ function Find-TargetElement([int]$targetPid, [string]$dictated) {
         }
     }
     return $best
+}
+
+function Get-EditedDictatedText([string]$baseline, $span, [string]$current) {
+    $prefix = $baseline.Substring(0, $span.Start)
+    $suffix = $baseline.Substring($span.Start + $span.Length)
+    if ($current.StartsWith($prefix, [StringComparison]::Ordinal) -and
+        $current.EndsWith($suffix, [StringComparison]::Ordinal)) {
+        $length = $current.Length - $prefix.Length - $suffix.Length
+        if ($length -ge 0) { return $current.Substring($prefix.Length, $length) }
+    }
+
+    # Chromium and Electron may normalize line endings or non-breaking spaces
+    # after insertion. Short local anchors keep the observed span stable without
+    # requiring the entire editor document to remain byte-for-byte identical.
+    $prefixAnchor = if ($prefix.Length -gt 96) { $prefix.Substring($prefix.Length - 96) } else { $prefix }
+    $suffixAnchor = if ($suffix.Length -gt 96) { $suffix.Substring(0, 96) } else { $suffix }
+    $normalizedCurrent = ConvertTo-NormalizedText $current
+    $normalizedPrefix = (ConvertTo-NormalizedText $prefixAnchor).Text
+    $normalizedSuffix = (ConvertTo-NormalizedText $suffixAnchor).Text
+    $start = 0
+    if ($normalizedPrefix.Length -gt 0) {
+        $prefixAt = $normalizedCurrent.Text.LastIndexOf($normalizedPrefix, [StringComparison]::Ordinal)
+        if ($prefixAt -lt 0) { return $null }
+        $start = $prefixAt + $normalizedPrefix.Length
+    }
+    $end = $normalizedCurrent.Text.Length
+    if ($normalizedSuffix.Length -gt 0) {
+        $end = $normalizedCurrent.Text.IndexOf($normalizedSuffix, $start, [StringComparison]::Ordinal)
+        if ($end -lt $start) { return $null }
+    }
+    $originalStart = if ($start -lt $normalizedCurrent.Map.Count) { $normalizedCurrent.Map[$start] } else { $normalizedCurrent.OriginalLength }
+    $originalEnd = if ($end -lt $normalizedCurrent.Map.Count) { $normalizedCurrent.Map[$end] } else { $normalizedCurrent.OriginalLength }
+    if ($originalEnd -lt $originalStart) { return $null }
+    return $current.Substring($originalStart, $originalEnd - $originalStart).Trim()
 }
 
 function Write-Candidates([string]$before, [string]$after) {
@@ -212,7 +259,11 @@ public static class VozbitLearningWindowText {
         exit
     }
 
-    $target = Find-TargetElement ([int]$request.pid) ([string]$request.text)
+    $target = $null
+    for ($attempt = 0; $attempt -lt 15 -and $null -eq $target; $attempt++) {
+        $target = Find-TargetElement ([int]$request.pid) ([string]$request.text)
+        if ($null -eq $target) { Start-Sleep -Milliseconds 100 }
+    }
     if ($null -eq $target) {
         if ($env:VOZBIT_LEARNING_TEST -eq '1') { Stop-Observation ("initial-target " + ($script:targetDebug -join '|')) }
         Stop-Observation 'initial-target'
@@ -228,13 +279,12 @@ public static class VozbitLearningWindowText {
         }
         Stop-Observation 'dictated-span'
     }
-    $prefix = $baseline.Substring(0, $span.Start)
     $dictated = $baseline.Substring($span.Start, $span.Length)
-    $suffix = $baseline.Substring($span.Start + $span.Length)
     if ($env:VOZBIT_LEARNING_TEST -eq '1') { [Console]::Error.WriteLine('ready') }
     $last = ''
     $stable = 0
     $focusMisses = 0
+    $anchorMisses = 0
     for ($tick = 0; $tick -lt 200; $tick++) {
         Start-Sleep -Milliseconds 150
         if ($null -eq (Get-Process -Id $request.owner -ErrorAction SilentlyContinue)) { Stop-Observation 'owner-ended' }
@@ -261,28 +311,27 @@ public static class VozbitLearningWindowText {
         }
         if ($null -eq $observedElement) {
             $focusMisses++
-            if ($focusMisses -ge 10) { Stop-Observation 'unavailable-editable' }
+            if ($focusMisses -ge 40) { Stop-Observation 'unavailable-editable' }
             continue
         }
         $focusMisses = 0
         $currentPatterns = Get-FieldPatterns $observedElement
         if ($null -eq $currentPatterns) { Stop-Observation 'changed-pattern' }
         $current = Read-FieldText $currentPatterns
-        if ($current.Length -gt 40000 -or -not $current.StartsWith($prefix, [StringComparison]::Ordinal) -or -not $current.EndsWith($suffix, [StringComparison]::Ordinal)) {
-            if ($env:VOZBIT_LEARNING_TEST -eq '1') {
-                Stop-Observation ("changed-anchors current=" + ($current | ConvertTo-Json -Compress) + " prefix=" + ($prefix | ConvertTo-Json -Compress) + " suffix=" + ($suffix | ConvertTo-Json -Compress))
-            }
-            Stop-Observation 'changed-anchors'
+        if ($current.Length -gt 40000) { Stop-Observation 'field-too-large' }
+        $changed = Get-EditedDictatedText $baseline $span $current
+        if ($null -eq $changed) {
+            $anchorMisses++
+            if ($anchorMisses -ge 40) { Stop-Observation 'changed-anchors' }
+            continue
         }
-        $length = $current.Length - $prefix.Length - $suffix.Length
-        if ($length -lt 0) { exit }
-        $changed = $current.Substring($prefix.Length, $length)
+        $anchorMisses = 0
         if ($changed -ceq $dictated) { $last = ''; $stable = 0; continue }
         if ($env:VOZBIT_LEARNING_TEST -eq '1' -and $stable -eq 0) { [Console]::Error.WriteLine('change-seen') }
         if ($changed -ceq $last) { $stable++ } else { $last = $changed; $stable = 0 }
-        # About 450 ms avoids learning half-typed words without requiring the
-        # user to wait several seconds before sending a long paragraph.
-        if ($stable -lt 3) { continue }
+        # About 800 ms avoids learning half-typed words while keeping the
+        # correction flow immediate for normal editing.
+        if ($stable -lt 5) { continue }
         $written = Write-Candidates $dictated $changed
         if ($env:VOZBIT_LEARNING_TEST -eq '1') { [Console]::Error.WriteLine("candidates=$written") }
         $dictated = $changed

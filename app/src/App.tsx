@@ -58,8 +58,6 @@ export default function App() {
   const [dictationError, setDictationError] = useState("");
   const [level, setLevel] = useState<MicLevel>({ rms: 0, peak: 0 });
   const [historyRevision, setHistoryRevision] = useState(0);
-  const [savedHistoryId, setSavedHistoryId] = useState<number | null>(null);
-  const [savingHistory, setSavingHistory] = useState(false);
   const [copyStatus, setCopyStatus] = useState("");
   const [viewBeforeSettings, setViewBeforeSettings] = useState<View>("home");
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>("general");
@@ -294,7 +292,7 @@ export default function App() {
     if (!settings.preferred_device_id) { setDictationError("Selecciona un micrófono antes de dictar."); return; }
     dictationStateRef.current = "starting";
     cancelOnReadyRef.current=false;
-    setDictationState("starting"); setDictationError(""); setDictationResult(null); setSavedHistoryId(null); setCopyStatus(""); setDictationElapsed(0);
+    setDictationState("starting"); setDictationError(""); setDictationResult(null); setCopyStatus(""); setDictationElapsed(0);
     try {
       const session = await startDictation(settings.preferred_device_id, fromShortcut, settings.language);
       setDictationMaxSeconds(session.max_seconds);
@@ -319,8 +317,7 @@ export default function App() {
       const messages: string[] = [];
       if (settings.auto_save && !settings.private_mode) {
         try {
-          const id = await saveHistory(completed);
-          setSavedHistoryId(id);
+          await saveHistory(completed);
           setHistoryRevision((current) => current + 1);
           messages.push("Guardado automáticamente en Inicio.");
         } catch (reason) {
@@ -351,15 +348,14 @@ export default function App() {
   async function reprocessLast() {
     if (dictationStateRef.current !== "idle" || !modelsReady) return;
     dictationStateRef.current = "transcribing";
-    setDictationState("transcribing"); setDictationError(""); setView("home"); setCopyStatus(""); setSavedHistoryId(null);
+    setDictationState("transcribing"); setDictationError(""); setView("home"); setCopyStatus("");
     try {
       const completed = await reprocessDictation(settings.language);
       setDictationResult(completed);
       const messages: string[] = [];
       if (settings.auto_save && !settings.private_mode) {
         try {
-          const id = await saveHistory(completed);
-          setSavedHistoryId(id);
+          await saveHistory(completed);
           setHistoryRevision((current) => current + 1);
           messages.push("Reprocesado y guardado automáticamente en Inicio.");
         } catch (reason) {
@@ -391,17 +387,8 @@ export default function App() {
       const last = await getLastDictation();
       if (!last) { setDictationError("No hay un dictado recuperable en esta sesión."); return; }
       setDictationResult(last);
-      setSavedHistoryId(null);
       setCopyStatus("Recuperado de la memoria de esta sesión. Si ya está en el historial, evita guardarlo de nuevo.");
     } catch (reason) { setDictationError(`No se pudo recuperar el último texto: ${errorText(reason)}`); }
-  }
-
-  async function storeResult() {
-    if (!dictationResult || savingHistory || savedHistoryId !== null) return;
-    setSavingHistory(true);
-    try { const id = await saveHistory(dictationResult); setSavedHistoryId(id); setHistoryRevision((current) => current + 1); setCopyStatus("Guardado en Inicio."); }
-    catch (reason) { setCopyStatus(`No se pudo guardar: ${errorText(reason)}`); }
-    finally { setSavingHistory(false); }
   }
 
   const meter = Math.min(100, Math.round(Math.sqrt(level.rms) * 100));
@@ -416,7 +403,7 @@ export default function App() {
     <div className={`vt-app ${expanded ? "vt-app-expanded" : "vt-app-compact"}`} data-theme={settings.theme}>
       <header className="vt-topbar">
         <VoiceTextLogo />
-        {expanded ? <button className="vt-top-action" type="button" onClick={leaveExpanded} aria-label="Volver"><span aria-hidden="true">←</span> {view === "settings" ? "Volver" : "Configuración"}</button> : <button className="vt-top-icon" type="button" onClick={() => openSettings()} aria-label="Abrir Configuración" title="Configuración"><Icon name="settings" size={19}/></button>}
+        {expanded ? <button className="vt-top-action" type="button" onClick={leaveExpanded} aria-label="Volver"><Icon name="arrow-left" size={17}/> {view === "settings" ? "Volver" : "Configuración"}</button> : <button className="vt-top-icon" type="button" onClick={() => openSettings()} aria-label="Abrir Configuración" title="Configuración"><Icon name="settings" size={19}/></button>}
       </header>
 
       {expanded ? <main className="vt-expanded-main">
@@ -425,7 +412,7 @@ export default function App() {
         : <div className="vt-expanded-page"><InfoPage title="Acerca de Vozbit" text="Aplicación independiente de dictado para Windows. Usa motores locales de voz; no requiere cuenta ni suscripción."/></div>}
       </main> : <>
         <main className="vt-compact-main">
-          {view === "dictionary" ? <DictionaryPanel learningEnabled={settings.learn_corrections} onToggleLearning={(enabled) => patchAppSettings({ learn_corrections: enabled })} /> : view === "history" ? <><header className="vt-screen-header"><h1>Historial</h1><p>Transcripciones guardadas en este equipo.</p></header><HistoryPanel revision={historyRevision}/></> : <>
+          {view === "dictionary" ? <DictionaryPanel /> : view === "history" ? <><header className="vt-screen-header"><h1>Historial</h1><p>Transcripciones guardadas en este equipo.</p></header><HistoryPanel revision={historyRevision}/></> : <>
             {!inDesktop && <div className="notice">Abre la aplicación de escritorio para usar el micrófono y el motor local.</div>}
             {settingsError && <div className="error vt-action-alert" role="alert"><span>{settingsError}</span><button type="button" onClick={() => openSettings("general")}>Abrir configuración</button></div>}
             {unavailableShortcut && <div className="error vt-action-alert" role="alert"><span>Uno de los atajos no está disponible.</span><button type="button" onClick={() => openSettings("general")}>Cambiar atajo</button></div>}
@@ -439,31 +426,13 @@ export default function App() {
               <label>Micrófono<select aria-label="Micrófono desde Inicio" value={settings.preferred_device_id} disabled={!inDesktop || dictationState !== "idle"} onChange={event => updateFromHome({preferred_device_id:event.target.value})}><option value="default">Automático — Windows</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label>
               <label>Motor local<select aria-label="Motor local desde Inicio" value={settings.transcription_engine} disabled={!inDesktop || !model || dictationState !== "idle"} onChange={event => updateFromHome({transcription_engine:event.target.value as AppSettings["transcription_engine"]})}><option value="parakeet_ultra" disabled={!parakeetReady && settings.transcription_engine !== "parakeet_ultra"}>Parakeet Ultra{!parakeetReady ? " · revisar" : ""}</option><option value="whisper" disabled={!whisperReady && settings.transcription_engine !== "whisper"}>Whisper base{!whisperReady ? " · revisar" : ""}</option></select></label>
             </div>
-            <section className="surface vt-last-result" aria-label="Último dictado">
-              <div className="vt-result-heading"><strong>Último dictado</strong>{dictationResult && <small>{dictationResult.captured_seconds.toFixed(1)} s de audio</small>}</div>
-              {dictationResult ? <>
-                <p className="vt-result-text">{dictationResult.transcript.text}</p>
-                {dictationResult.transcript.text.length > 160 && <details className="vt-result-full"><summary>Ver texto completo</summary><p>{dictationResult.transcript.text}</p></details>}
-                <div className="vt-result-footer"><span>{dictationResult.delivery.sent ? "Envío aceptado por Windows · verifica el campo" : dictationResult.delivery.reason ? "No se insertó · disponible para copiar" : "Entrega manual · listo para copiar"}</span><button className="vt-copy-button" type="button" onClick={() => void copyResult()}><Icon name="copy" size={15}/>Copiar</button></div>
-                {dictationResult.delivery.reason && <p className="vt-result-warning" role="alert" data-error-code={dictationResult.delivery.code ?? undefined}>{dictationResult.delivery.reason}</p>}
-                {dictationResult.dropped_chunks > 0 && <p className="vt-result-warning" role="alert">Se perdieron {dictationResult.dropped_chunks} fragmentos del micrófono. Revisa el texto.</p>}
-                {dictationResult.dictionary_warning && <p className="vt-result-warning" role="alert">{dictationResult.dictionary_warning}</p>}
-                <div className="vt-result-secondary"><button type="button" disabled={savingHistory || savedHistoryId !== null} onClick={() => void storeResult()}>{savedHistoryId !== null ? "Guardado en Historial" : savingHistory ? "Guardando…" : "Guardar en Historial"}</button><span>{dictationResult.dictionary_changes ? `${dictationResult.dictionary_changes} correcciones aplicadas` : ""}</span></div>
-                {copyStatus && <p className="vt-copy-status" role="status">{copyStatus}</p>}
-              </> : <p className="vt-empty-result">Aún no hay transcripciones. Tu próximo dictado aparecerá aquí.</p>}
-            </section>
+            {dictationResult && (!dictationResult.delivery.sent || copyStatus.startsWith("Recuperado") || copyStatus.includes("no se guardó") || copyStatus.includes("No se pudo")) && <section className="surface vt-recovery-card" aria-label="Texto recuperable">
+              <div><strong>Texto recuperable</strong><p>{dictationResult.delivery.reason ?? "Conservamos el dictado para que no pierdas el contenido."}</p></div>
+              <p className="vt-recovery-text">{dictationResult.transcript.text}</p>
+              <button className="vt-copy-button" type="button" onClick={() => void copyResult()}><Icon name="copy" size={15}/>Copiar texto</button>
+              {copyStatus && <p className="vt-copy-status" role="status">{copyStatus}</p>}
+            </section>}
             {dictationError && <div className="error vt-action-alert" role="alert"><span>{dictationError}</span>{!modelsReady && <button type="button" onClick={() => openSettings("model")}>Revisar motor</button>}</div>}
-            <div className="vt-home-actions" aria-label="Acciones de dictado">
-              {dictationState === "idle" ? <>
-                <button className="vt-text-action" type="button" disabled={!inDesktop} onClick={() => modelsReady ? void beginDictation(false) : openSettings("model")}>
-                  {modelsReady ? "Probar dictado aquí" : "Revisar motor local"}
-                </button>
-                <button className="vt-text-action" type="button" disabled={!inDesktop} onClick={() => void recoverLastResult()}>Recuperar último texto</button>
-              </> : dictationState === "recording" ? <>
-                <button className="vt-text-action is-stop" type="button" onClick={() => void finishDictation()}>Detener y transcribir</button>
-                <button className="vt-text-action" type="button" onClick={() => void abortDictation()}>Cancelar</button>
-              </> : <span className="vt-processing-action"><span className="working-dot" aria-hidden="true"/>Procesando en este equipo…</span>}
-            </div>
           </>}
         </main>
         <nav className="vt-bottom-nav" aria-label="Navegación principal">

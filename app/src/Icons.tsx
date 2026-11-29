@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-export type IconName = "home" | "history" | "book" | "settings" | "info" | "help" | "mic" | "copy" | "star" | "trash";
+export type IconName = "home" | "history" | "book" | "settings" | "info" | "help" | "mic" | "copy" | "star" | "trash" | "arrow-left" | "arrow-right" | "chevron-down" | "rotate-ccw" | "more";
 
 const paths: Record<IconName, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9"/><path d="M9 20v-7h6v7"/></>,
@@ -13,6 +13,11 @@ const paths: Record<IconName, ReactNode> = {
   copy: <><rect x="8" y="8" width="11" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></>,
   star: <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z"/>,
   trash: <><path d="M4 7h16M9 7V4h6v3M7 7l1 14h8l1-14"/><path d="M10 11v6M14 11v6"/></>,
+  "arrow-left": <><path d="m15 18-6-6 6-6"/><path d="M9 12h10"/></>,
+  "arrow-right": <><path d="m9 18 6-6-6-6"/><path d="M5 12h10"/></>,
+  "chevron-down": <path d="m7 10 5 5 5-5"/>,
+  "rotate-ccw": <><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></>,
+  more: <><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/></>,
 };
 
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {

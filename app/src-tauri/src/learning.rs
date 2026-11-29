@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
-const OBSERVE_SHA256: &str = "d368d6efb81fe54d9a64d4d0a4fd1ddc43f5a660bcdbc715bbee320af800c408";
+const OBSERVE_SHA256: &str = "529435d8ee64b1cd5e02d997e3694e94942b60b5ef79d17ed917d55c70acaabb";
 const DIFF_SHA256: &str = "8b00158683e9749e51619e263bed62f4aa4d954bebd6701b80f64921c17f5cd4";
 const OBSERVATION_LIMIT: Duration = Duration::from_secs(30);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -222,7 +222,7 @@ fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
     if !learned.is_empty() {
         let message = if learned.len() == 1 {
             format!(
-                "Palabra aprendida: «{}». Puedes deshacerla en Diccionario.",
+                "Palabra aprendida: «{}». Puedes quitarla en Diccionario.",
                 learned[0]
             )
         } else {
