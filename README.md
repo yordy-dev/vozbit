@@ -32,11 +32,11 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 
 ## Así se ve Vozbit
 
-| Inicio compacto | Indicador durante el dictado |
-| --- | --- |
-| ![Pantalla principal compacta de Vozbit](docs/images/01-inicio.png) | ![Indicador de grabación y procesamiento de Vozbit](docs/media/vozbit-indicator-demo.gif) |
-| **Diccionario personal** | **Configuración organizada** |
-| ![Diccionario personal de Vozbit](docs/images/03-diccionario.png) | ![Configuración de Vozbit](docs/images/04-configuracion.png) |
+| Inicio compacto | Historial local | Diccionario personal |
+| --- | --- | --- |
+| ![Pantalla principal compacta de Vozbit](docs/screenshots/v0.5.13/inicio-v0513.png) | ![Historial local de Vozbit](docs/screenshots/v0.5.13/historial-v0513.png) | ![Diccionario personal de Vozbit](docs/screenshots/v0.5.13/diccionario-v0513.png) |
+
+El indicador de grabación y procesamiento se mantiene separado de la ventana principal: [ver demostración](docs/media/vozbit-indicator-demo.gif).
 
 ### Apariencias
 
@@ -71,7 +71,8 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 - Selección de micrófono e idioma desde la aplicación.
 - Entrega al campo de texto activo mediante funciones locales de Windows.
 - Indicador flotante para grabación, procesamiento, finalización y errores.
-- Reprocesamiento del último audio, copia manual desde Inicio y copia automática opcional al portapapeles.
+- Reprocesamiento del último audio y copia automática opcional al portapapeles.
+- Tarjeta de recuperación contextual únicamente cuando Windows no puede entregar o confirmar el texto.
 
 ### Transcripción y formato
 
@@ -86,13 +87,13 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 - Modo privado para dictar sin historial, aprendizaje ni audio disponible para reprocesar.
 - Diccionario de términos y reemplazos personalizados.
 - Aprendizaje opcional de correcciones realizadas después del dictado.
-- Revisión de sugerencias ambiguas antes de convertirlas en reglas permanentes.
+- Lista unificada de términos manuales, palabras aprendidas y correcciones pendientes.
 - Respaldo local y diagnóstico exportable sin incluir audio ni texto dictado.
 
 ## Descargar y empezar
 
 1. Descarga la [versión más reciente](https://github.com/yordy-dev/vozbit/releases/latest).
-2. Ejecuta `Vozbit_0.5.11_x64-setup.exe`.
+2. Ejecuta `Vozbit_0.5.13_x64-setup.exe`.
 3. Abre Vozbit y completa el tutorial inicial.
 4. Elige el micrófono y el motor local en **Configuración**.
 5. Coloca el cursor en un campo de texto y pulsa `Ctrl + Shift + Space`.
@@ -101,7 +102,7 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 > El instalador incluye los motores, los modelos locales y WebView2 para funcionar sin descargas adicionales durante la instalación. Por eso el archivo ocupa aproximadamente 1 GB.
 
 > [!WARNING]
-> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.5.11.txt`, incluido en la Release.
+> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.5.13.txt`, incluido en la Release.
 
 ## Requisitos y compatibilidad
 
@@ -160,7 +161,7 @@ Los modelos grandes se distribuyen como recursos de las [Releases](https://githu
 
 - **No se oye el dictado:** revisa el micrófono elegido y los permisos de micrófono de Windows.
 - **El atajo no responde:** comprueba que otra aplicación no use la misma combinación.
-- **El texto no aparece en el campo:** revisa el modo de entrega; el resultado permanece disponible en Inicio para copiarlo.
+- **El texto no aparece en el campo:** revisa el modo de entrega; Vozbit muestra una tarjeta temporal de recuperación para copiarlo sin llenar Inicio permanentemente.
 - **El motor local no está listo:** vuelve a comprobar sus archivos desde Configuración o ejecuta `fetch-models.ps1` al compilar desde el código.
 - **La transcripción tarda:** Parakeet Ultra prioriza precisión y puede necesitar más tiempo en equipos con menos CPU o memoria disponible.
 
