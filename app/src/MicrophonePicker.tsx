@@ -1,0 +1,105 @@
+import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import { Icon } from "./Icons";
+import type { AudioDevice } from "./types";
+import "./microphone-picker.css";
+
+interface Props {
+  devices: AudioDevice[];
+  value: string;
+  disabled?: boolean;
+  label: string;
+  onChange: (value: string) => Promise<void>;
+}
+
+export function MicrophonePicker({ devices, value, disabled, label, onChange }: Props) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [position, setPosition] = useState<CSSProperties>({});
+  const search = useRef({ text: "", time: 0 });
+  const options = [{ id: "default", name: "Automático — Windows", detail: "Sigue el micrófono predeterminado", isDefault: false }, ...devices.map(device => ({ id: device.id, name: device.name, detail: device.is_default ? "Predeterminado de Windows" : "Dispositivo de entrada", isDefault: device.is_default }))];
+  const selected = Math.max(0, options.findIndex(option => option.id === value));
+
+  useEffect(() => {
+    if (!open) return;
+    function reposition() {
+      if (!trigger.current) return;
+      const box = trigger.current.getBoundingClientRect();
+      const source = getComputedStyle(trigger.current);
+      const variables: Record<string, string> = {};
+      for (const token of ["surface", "field", "text", "text-secondary", "text-tertiary", "stroke", "hover", "accent", "accent-soft"]) variables[`--vt-${token}`] = source.getPropertyValue(`--vt-${token}`);
+      const below = innerHeight - box.bottom - 12;
+      const above = box.top - 12;
+      const upwards = below < 180 && above > below;
+      const width = Math.min(Math.max(box.width, 290), innerWidth - 20);
+      setPosition({ ...variables, position: "fixed", width, left: Math.max(10, Math.min(box.left, innerWidth - width - 10)), ...(upwards ? { bottom: innerHeight - box.top + 6 } : { top: box.bottom + 6 }), maxHeight: Math.max(64, Math.min(340, upwards ? above : below)), colorScheme: source.colorScheme });
+    }
+    function outside(event: Event) {
+      if (!(event.target instanceof Node)) return;
+      if (!trigger.current?.contains(event.target) && !menu.current?.contains(event.target)) setOpen(false);
+    }
+    reposition();
+    window.addEventListener("resize", reposition);
+    document.addEventListener("scroll", reposition, true);
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      window.removeEventListener("resize", reposition);
+      document.removeEventListener("scroll", reposition, true);
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [open]);
+
+  useEffect(() => { if (disabled || saving) setOpen(false); }, [disabled, saving]);
+  useEffect(() => { if (open) menu.current?.querySelector(`#${CSS.escape(`${id}-option-${active}`)}`)?.scrollIntoView({ block: "nearest" }); }, [active, id, open]);
+
+  async function select(index: number) {
+    if (saving || disabled || !options[index]) return;
+    setOpen(false); setError(""); trigger.current?.focus();
+    if (options[index].id === value) return;
+    setSaving(true);
+    try { await onChange(options[index].id); }
+    catch (reason) { setError(`No se pudo cambiar el micrófono: ${String(reason)}`); }
+    finally { setSaving(false); }
+  }
+  function keyboard(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key === "Tab") { setOpen(false); return; }
+    if (event.key === "Escape") { setOpen(false); event.stopPropagation(); return; }
+    if (["ArrowDown", "ArrowUp", "Home", "End", "Enter", " ", "F4"].includes(event.key)) {
+      event.preventDefault();
+      if (!open) { setActive(selected); setOpen(true); return; }
+      if (event.key === "Enter" || event.key === " ") { void select(active); return; }
+      if (event.key === "Home") setActive(0);
+      else if (event.key === "End") setActive(options.length - 1);
+      else setActive(index => Math.max(0, Math.min(options.length - 1, index + (event.key === "ArrowUp" ? -1 : 1))));
+    } else if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      event.preventDefault();
+      const text = (Date.now() - search.current.time < 700 ? search.current.text : "") + event.key.toLocaleLowerCase();
+      search.current = { text, time: Date.now() };
+      const found = options.findIndex(option => option.name.toLocaleLowerCase().startsWith(text));
+      if (found >= 0) { setActive(found); setOpen(true); }
+    }
+  }
+
+  return <div className="vt-mic-picker">
+    <button ref={trigger} type="button" className={`vt-mic-trigger ${open ? "is-open" : ""}`} role="combobox" aria-label={label} aria-haspopup="listbox" aria-controls={open ? id : undefined} aria-expanded={open} aria-activedescendant={open ? `${id}-option-${active}` : undefined} aria-busy={saving} disabled={disabled || saving} onKeyDown={keyboard} onClick={() => { setActive(selected); setOpen(current => !current); }}>
+      <span className="vt-mic-trigger-icon"><Icon name="mic" size={16}/></span><span className="vt-mic-trigger-text">{saving ? "Cambiando micrófono…" : options[selected].name}</span><Icon name="chevron-down" size={15}/>
+    </button>
+    {error && <p className="vt-mic-error" role="alert">{error}</p>}
+    {open && createPortal(<div ref={menu} className="vt-mic-menu" style={position}>
+      <div className="vt-mic-menu-heading">MICRÓFONO DE ENTRADA <span>{devices.length} detectados</span></div>
+      <div role="listbox" id={id} aria-label={label}>
+        {options.map((option,index) => <div role="option" id={`${id}-option-${index}`} aria-selected={option.id === value} key={option.id} className={`vt-mic-option ${active === index ? "is-active" : ""}`} onPointerMove={() => setActive(index)} onPointerDown={event => event.preventDefault()} onClick={() => void select(index)}>
+          <span className="vt-mic-option-icon"><Icon name="mic" size={17}/></span><span className="vt-mic-option-label"><strong>{option.name}</strong><small>{option.detail}</small></span>{option.id === value && <svg className="vt-mic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>}
+        </div>)}
+      </div>
+      <div className="vt-mic-menu-foot">{devices.length ? "↑ ↓ para elegir · Enter para confirmar" : "Conecta un micrófono para ver más opciones."}</div>
+    </div>, document.body)}
+  </div>;
+}

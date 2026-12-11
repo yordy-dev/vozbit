@@ -1,99 +1,79 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { applyDictionaryRemovals, inDesktop, listDictionary, upsertDictionary } from "./api";
+import { inDesktop, listDictionary, upsertDictionary } from "./api";
+import { Icon } from "./Icons";
 import type { DictionaryEntry } from "./types";
-import "./dictionary.css";
 
-function errorText(error: unknown) { return error instanceof Error ? error.message : String(error); }
-function entryKey(item: DictionaryEntry) { return `${item.source}:${item.term}`; }
-
-export function DictionaryPanel() {
+export function DictionaryPanel({ onBack }: { onBack: () => void }) {
   const [entries, setEntries] = useState<DictionaryEntry[]>([]);
   const [suggestions, setSuggestions] = useState<DictionaryEntry[]>([]);
   const [term, setTerm] = useState("");
-  const [replacement, setReplacement] = useState("");
   const [query, setQuery] = useState("");
-  const [pendingRemoval, setPendingRemoval] = useState<Set<string>>(new Set());
+  const [undo, setUndo] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-
-  async function refresh() {
-    const [saved, pending] = await Promise.all([listDictionary(), invoke<DictionaryEntry[]>("dictionary_suggestions")]);
-    setEntries(saved); setSuggestions(pending); setError("");
-  }
+  const locked = useRef(false);
+  const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!inDesktop) return;
-    void refresh().catch((reason: unknown) => setError(errorText(reason)));
     let active = true;
-    let cleanup: (() => void) | undefined;
-    void listen("learning://updated", () => void refresh().catch((reason: unknown) => setError(`No se pudo actualizar el diccionario: ${errorText(reason)}`))).then((fn) => { if (active) cleanup = fn; else fn(); });
-    return () => { active = false; cleanup?.(); };
+    let unlisten: (() => void) | undefined;
+    const refresh = async () => {
+      try {
+        const [saved, pending] = await Promise.all([listDictionary(), invoke<DictionaryEntry[]>("dictionary_suggestions")]);
+        if (active) { setEntries(saved); setSuggestions(pending); }
+      } catch (reason) { if (active) setError(String(reason)); }
+    };
+    if (inDesktop) {
+      void refresh();
+      void listen("learning://updated", refresh).then(fn => { if (active) unlisten = fn; else fn(); }).catch(reason => { if (active) setError(String(reason)); });
+    }
+    return () => { active = false; unlisten?.(); };
   }, []);
 
-  async function saveTerm(event: FormEvent) {
+  async function action(task: () => Promise<void>) {
+    if (locked.current) return;
+    locked.current = true; setBusy(true); setError(""); setMessage("");
+    try { await task(); setEntries(await listDictionary()); setSuggestions(await invoke<DictionaryEntry[]>("dictionary_suggestions")); }
+    catch (reason) { setError(String(reason)); }
+    finally { locked.current = false; setBusy(false); }
+  }
+  async function add(event: FormEvent) {
     event.preventDefault();
-    setBusy(true); setError(""); setMessage("");
-    try {
-      await upsertDictionary(term, replacement.trim() || term.trim());
-      await refresh();
-      setTerm(""); setReplacement("");
-      setMessage("Término guardado. Se aplicará a los próximos dictados.");
-    } catch (reason) { setError(errorText(reason)); }
-    finally { setBusy(false); }
+    const word = term.trim().normalize("NFC");
+    if (!word) return;
+    if (entries.some(entry => entry.enabled && entry.replacement.toLocaleLowerCase("es") === word.toLocaleLowerCase("es"))) { setError("Esta palabra ya está en tu diccionario."); return; }
+    await action(async () => { await upsertDictionary(word, word); setTerm(""); setMessage(`Palabra guardada: ${word}`); });
+    input.current?.focus();
   }
-
-  function toggleRemoval(item: DictionaryEntry) {
-    const key = entryKey(item);
-    setPendingRemoval((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key); else next.add(key);
-      return next;
-    });
-    setMessage("");
+  async function remove(word: string) {
+    await action(async () => { await invoke("dictionary_word_set_enabled", { word, enabled: false }); setUndo(words => [...words, word]); setMessage(`«${word}» eliminada`); });
   }
-
-  async function saveChanges() {
-    if (pendingRemoval.size === 0) return;
-    setBusy(true); setError(""); setMessage("");
-    try {
-      const savedTerms = entries.filter((item) => pendingRemoval.has(entryKey(item))).map((item) => item.term);
-      const suggestionTerms = suggestions.filter((item) => pendingRemoval.has(entryKey(item))).map((item) => item.term);
-      await applyDictionaryRemovals(savedTerms, suggestionTerms);
-      setPendingRemoval(new Set());
-      await refresh();
-      setMessage("Cambios guardados en el diccionario local.");
-    } catch (reason) { setError(errorText(reason)); }
-    finally { setBusy(false); }
+  async function restore() {
+    const word = undo.at(-1); if (!word) return;
+    await action(async () => { await invoke("dictionary_word_set_enabled", { word, enabled: true }); setUndo(words => words.slice(0, -1)); setMessage(`«${word}» restaurada`); });
   }
-
-  const visibleEntries = useMemo(() => [...entries, ...suggestions]
-    .filter((item) => `${item.term} ${item.replacement}`.toLocaleLowerCase("es").includes(query.toLocaleLowerCase("es")))
-    .sort((a, b) => Number(a.source === "suggestion") - Number(b.source === "suggestion") || a.term.localeCompare(b.term, "es")), [entries, suggestions, query]);
-
-  return <>
-    <header className="page-header"><h1>Diccionario</h1><p>Guarda nombres y términos. Las palabras aprendidas al corregir también aparecen aquí.</p><div className="page-rule"><span /></div></header>
-    <section className="surface dictionary-surface">
-      <div className="dictionary-intro"><div><h2>Añadir término</h2><p>Indica qué detectó Vozbit y, si hace falta, cómo debe escribirlo exactamente.</p></div></div>
-      <form className="dictionary-form" onSubmit={(event) => void saveTerm(event)}>
-        <label><span>Detectado</span><input data-tour="dictionary-form" aria-label="Palabra o texto reconocido" value={term} onChange={(event) => setTerm(event.target.value)} maxLength={80} required placeholder="Ej. postgre" /></label>
-        <label><span>Debe escribir</span><input aria-label="Corrección exacta opcional" value={replacement} onChange={(event) => setReplacement(event.target.value)} maxLength={80} placeholder="Ej. PostgreSQL (opcional)" /></label>
-        <button className="pill-button" type="submit" disabled={!inDesktop || busy}>{busy ? "Guardando…" : "Agregar"}</button>
-      </form>
-      <div className="dictionary-divider" />
-      <div className="dictionary-list-heading"><div><p className="section-label">PALABRAS DEL DICCIONARIO</p><span>{entries.length} guardadas · {suggestions.length} por revisar</span></div>{(entries.length + suggestions.length) > 8 && <input type="search" aria-label="Buscar palabras" placeholder="Buscar" value={query} onChange={(event) => setQuery(event.target.value)} />}</div>
-      {visibleEntries.length === 0 ? <p className="dictionary-empty">{query ? "No hay coincidencias." : "Todavía no hay palabras guardadas."}</p> : <div className="dictionary-terms">{visibleEntries.map((item) => {
-        const pending = pendingRemoval.has(entryKey(item));
-        return <div className={`dictionary-term ${pending ? "is-pending-removal" : ""}`} key={entryKey(item)}>
-          <div><strong>{item.replacement}</strong>{item.term !== item.replacement && <span><b>Detectado:</b> {item.term}</span>}<small>{item.source === "suggestion" ? "Por revisar" : item.source === "learned" ? "Aprendida automáticamente" : "Agregada manualmente"}</small></div>
-          <button type="button" onClick={() => toggleRemoval(item)} aria-label={pending ? `Conservar ${item.replacement}` : `Quitar ${item.replacement}`} title={pending ? "Conservar" : "Quitar"}>×</button>
-        </div>;
-      })}</div>}
-      <div className="dictionary-savebar"><button type="button" className="soft-button" disabled={busy || pendingRemoval.size === 0} onClick={() => setPendingRemoval(new Set())}>Cancelar</button><button type="button" className="pill-button" disabled={busy || pendingRemoval.size === 0} onClick={() => void saveChanges()}>Guardar cambios</button></div>
-      {error && <div className="error" role="alert">{error}</div>}
-      {message && <p className="inline-message" role="status">{message}</p>}
-    </section>
-  </>;
+  async function review(entry: DictionaryEntry, accept: boolean) {
+    await action(async () => { await invoke("dictionary_review", { term: entry.term, replacement: entry.replacement, accept }); setMessage(accept ? "Corrección guardada" : "Propuesta descartada"); });
+  }
+  const words = [...new Set(entries.filter(entry => entry.enabled).map(entry => entry.replacement))].sort((a,b) => a.localeCompare(b, "es"));
+  const visible = words.filter(word => word.toLocaleLowerCase("es").includes(query.toLocaleLowerCase("es")));
+  return <section className="vt-simple-dictionary">
+    <button className="vt-back" onClick={onBack}><Icon name="arrow-left" size={14}/>Inicio</button>
+    <h1>Tus palabras.</h1><p className="vt-dictionary-caption">Nombres y términos, escritos a tu manera.</p>
+    <form className="vt-word-form" onSubmit={event => void add(event)}>
+      <input ref={input} data-tour="dictionary-form" aria-label="Añade una palabra" placeholder="Añade una palabra" value={term} onChange={event => setTerm(event.target.value)} maxLength={80} required/>
+      <button className="pill-button" disabled={!inDesktop || busy || !term.trim()}>Listo</button>
+    </form>
+    <div className="vt-word-heading"><span>TU DICCIONARIO</span><small>{words.length} palabras</small></div>
+    {words.length > 10 && <input className="vt-word-search" aria-label="Buscar palabras" placeholder="Buscar palabra…" value={query} onChange={event => setQuery(event.target.value)}/>}
+    <div className="vt-word-chips">{visible.map(word => <div className="vt-word-chip" key={word}><span>{word}</span><button disabled={busy} aria-label={`Quitar ${word}`} onClick={() => void remove(word)}>×</button></div>)}</div>
+    {visible.length === 0 && <p className="vt-word-empty">{query ? "No hay coincidencias." : "Añade tu primera palabra. Las que aprendas al corregir aparecerán aquí."}</p>}
+    {suggestions.length > 0 && <div className="vt-word-review"><button className="vt-text-action" aria-expanded={reviewOpen} onClick={() => setReviewOpen(open => !open)}>{suggestions.length} correcciones por confirmar</button>{reviewOpen && suggestions.map(entry => <div key={entry.term}><p>{entry.term} → <strong>{entry.replacement}</strong></p><button disabled={busy} onClick={() => void review(entry,true)}>Guardar</button><button disabled={busy} aria-label={`Descartar ${entry.replacement}`} onClick={() => void review(entry,false)}>×</button></div>)}</div>}
+    {(message || undo.length > 0) && <div className="vt-word-feedback" role="status"><span>{message}</span>{undo.length > 0 && <button disabled={busy} onClick={() => void restore()}>Deshacer</button>}</div>}
+    {error && <p className="error" role="alert">{error}</p>}
+  </section>;
 }

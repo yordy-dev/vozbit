@@ -23,7 +23,7 @@ struct Session {
     language: String,
     engine: TranscriptionEngine,
     prefetch: Option<streaming::StreamSession>,
-    parakeet_preload: Option<transcription::ParakeetPreload>,
+    parakeet_session: Option<crate::parakeet::Session>,
     indicator_visible: bool,
 }
 
@@ -265,12 +265,16 @@ pub async fn dictation_start(
         } else {
             None
         };
-        let parakeet_preload = if engine == TranscriptionEngine::ParakeetUltra {
-            transcription::ParakeetPreload::start(&app).ok()
+        let mut parakeet_session = if engine == TranscriptionEngine::ParakeetUltra {
+            crate::parakeet::warm(app.clone());
+            crate::parakeet::Session::start(app.clone()).ok()
         } else {
             None
         };
-        let prefetch_sink = prefetch.as_ref().map(streaming::StreamSession::sink);
+        let prefetch_sink = parakeet_session
+            .as_mut()
+            .map(crate::parakeet::Session::sink)
+            .or_else(|| prefetch.as_ref().map(streaming::StreamSession::sink));
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let ready_error = ready_tx.clone();
         let task = tauri::async_runtime::spawn_blocking(move || {
@@ -296,7 +300,7 @@ pub async fn dictation_start(
             language,
             engine,
             prefetch,
-            parakeet_preload,
+            parakeet_session,
             indicator_visible: delivery_requested,
         });
         ready_rx
@@ -371,9 +375,14 @@ pub async fn dictation_stop(
         .prefetch
         .as_ref()
         .map(streaming::StreamSession::completed_before_stop)
-        .unwrap_or(0);
+        .unwrap_or(0)
+        + session
+            .parakeet_session
+            .as_ref()
+            .map(crate::parakeet::Session::completed_before_stop)
+            .unwrap_or(0);
     let prefetch = session.prefetch;
-    let parakeet_preload = session.parakeet_preload;
+    let parakeet_session = session.parakeet_session;
     let released_at = Instant::now();
     let _ = app.emit("dictation://state", "processing");
     let result: Result<DictationResult, String> = async {
@@ -386,6 +395,12 @@ pub async fn dictation_stop(
             return Err("Dictado cancelado".into());
         }
         let captured_seconds = captured.samples.len() as f64 / 16_000.0;
+        if captured_seconds < 1.0 {
+            return Err("Graba al menos un segundo antes de transcribir".into());
+        }
+        if crate::streaming_core::rms(&captured.samples) < 0.005 {
+            return Err("La señal es demasiado baja para transcribir. Revisa el micrófono".into());
+        }
         let dropped_chunks = captured.result.dropped_chunks;
         if let Ok(mut stored) = last_audio.0.lock() {
             *stored = if storage::read_setting(&app, "private_mode")?.as_deref() == Some("true") {
@@ -400,17 +415,52 @@ pub async fn dictation_stop(
                 if SESSION_CANCELLED.load(Ordering::Acquire) {
                     return Err("Dictado cancelado".into());
                 }
-                let (mut transcript, streaming_used) = match prefetch {
-                    Some(prefetch) if session_language == language => {
-                        match prefetch.finish(captured.result.input_frames) {
-                            Ok(streamed) => match transcription::result_from_raw(
+                let (mut transcript, streaming_used) = if let Some(anticipated) = parakeet_session {
+                    match anticipated.finish(captured.result.input_frames) {
+                        Ok(result) => (
+                            transcription::result_from_raw_for_engine(
                                 &worker_app,
-                                &streamed.raw_text,
+                                &result.text,
                                 &language,
                                 captured_seconds,
-                                streamed.engine_ms,
-                            ) {
-                                Ok(result) => (result, true),
+                                result.engine_ms,
+                                engine,
+                            )?,
+                            true,
+                        ),
+                        Err(_) if !SESSION_CANCELLED.load(Ordering::Acquire) => (
+                            transcription::transcribe_pcm_with_engine(
+                                &worker_app,
+                                &captured.samples,
+                                &language,
+                                engine,
+                            )?,
+                            false,
+                        ),
+                        Err(_) => return Err("Dictado cancelado".into()),
+                    }
+                } else {
+                    match prefetch {
+                        Some(prefetch) if session_language == language => {
+                            match prefetch.finish(captured.result.input_frames) {
+                                Ok(streamed) => match transcription::result_from_raw(
+                                    &worker_app,
+                                    &streamed.raw_text,
+                                    &language,
+                                    captured_seconds,
+                                    streamed.engine_ms,
+                                ) {
+                                    Ok(result) => (result, true),
+                                    Err(_) => (
+                                        transcription::transcribe_pcm_with_engine(
+                                            &worker_app,
+                                            &captured.samples,
+                                            &language,
+                                            engine,
+                                        )?,
+                                        false,
+                                    ),
+                                },
                                 Err(_) => (
                                     transcription::transcribe_pcm_with_engine(
                                         &worker_app,
@@ -420,8 +470,11 @@ pub async fn dictation_stop(
                                     )?,
                                     false,
                                 ),
-                            },
-                            Err(_) => (
+                            }
+                        }
+                        Some(prefetch) => {
+                            prefetch.cancel();
+                            (
                                 transcription::transcribe_pcm_with_engine(
                                     &worker_app,
                                     &captured.samples,
@@ -429,12 +482,18 @@ pub async fn dictation_stop(
                                     engine,
                                 )?,
                                 false,
-                            ),
+                            )
                         }
-                    }
-                    Some(prefetch) => {
-                        prefetch.cancel();
-                        (
+                        None if engine == TranscriptionEngine::ParakeetUltra => (
+                            transcription::transcribe_pcm_with_preload(
+                                &worker_app,
+                                &captured.samples,
+                                &language,
+                                None,
+                            )?,
+                            false,
+                        ),
+                        None => (
                             transcription::transcribe_pcm_with_engine(
                                 &worker_app,
                                 &captured.samples,
@@ -442,26 +501,8 @@ pub async fn dictation_stop(
                                 engine,
                             )?,
                             false,
-                        )
+                        ),
                     }
-                    None if engine == TranscriptionEngine::ParakeetUltra => (
-                        transcription::transcribe_pcm_with_preload(
-                            &worker_app,
-                            &captured.samples,
-                            &language,
-                            parakeet_preload,
-                        )?,
-                        false,
-                    ),
-                    None => (
-                        transcription::transcribe_pcm_with_engine(
-                            &worker_app,
-                            &captured.samples,
-                            &language,
-                            engine,
-                        )?,
-                        false,
-                    ),
                 };
                 if SESSION_CANCELLED.load(Ordering::Acquire) {
                     return Err("Dictado cancelado".into());
@@ -500,6 +541,9 @@ pub async fn dictation_stop(
                         target_tracker.as_ref(),
                         delivery_target,
                         &delivered_text,
+                        storage::read_setting(&worker_app, "transcription_to_clipboard")?
+                            .as_deref()
+                            == Some("true"),
                     );
                     // Windows and Chromium can accept the insertion before UI Automation
                     // confirms it. Let the observer verify the actual field contents instead
@@ -653,6 +697,7 @@ pub async fn dictation_cancel(
     show_error: Option<bool>,
 ) -> Result<(), String> {
     let session = take_session(&state)?;
+    cancel_processing(&app);
     let indicator_visible = session.indicator_visible;
     session.stop.store(true, Ordering::Release);
     let _ = session.task.await;

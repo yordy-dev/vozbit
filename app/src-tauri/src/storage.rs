@@ -10,6 +10,12 @@ use tauri::{AppHandle, Manager};
 
 static SCHEMA_READY: Mutex<bool> = Mutex::new(false);
 
+fn valid_appearance_color(value: &str) -> bool {
+    value.len() == 7
+        && value.starts_with('#')
+        && value.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
 #[derive(Serialize)]
 pub struct HistoryItem {
     id: i64,
@@ -55,6 +61,9 @@ struct BackupPayload {
 pub struct AppSettings {
     tutorial_version: u8,
     theme: String,
+    appearance_style: String,
+    appearance_color: String,
+    appearance_color_end: String,
     learn_corrections: bool,
     language: String,
     transcription_engine: String,
@@ -79,6 +88,9 @@ pub struct AppSettings {
 pub struct SettingsPatch {
     tutorial_version: Option<u8>,
     theme: Option<String>,
+    appearance_style: Option<String>,
+    appearance_color: Option<String>,
+    appearance_color_end: Option<String>,
     learn_corrections: Option<bool>,
     language: Option<String>,
     transcription_engine: Option<String>,
@@ -187,8 +199,24 @@ pub async fn settings_get(app: AppHandle) -> Result<AppSettings, String> {
                 .and_then(|value| value.parse::<u8>().ok())
                 .unwrap_or(0),
             theme: read_setting(&app, "theme")?
-                .filter(|value| matches!(value.as_str(), "system" | "light" | "dark" | "contrast"))
+                .map(|value| {
+                    if value == "contrast" {
+                        "dark".into()
+                    } else {
+                        value
+                    }
+                })
+                .filter(|value| matches!(value.as_str(), "system" | "light" | "dark"))
                 .unwrap_or_else(|| "system".into()),
+            appearance_style: read_setting(&app, "appearance_style")?
+                .filter(|value| matches!(value.as_str(), "default" | "solid" | "gradient"))
+                .unwrap_or_else(|| "default".into()),
+            appearance_color: read_setting(&app, "appearance_color")?
+                .filter(|value| valid_appearance_color(value))
+                .unwrap_or_else(|| "#16843b".into()),
+            appearance_color_end: read_setting(&app, "appearance_color_end")?
+                .filter(|value| valid_appearance_color(value))
+                .unwrap_or_else(|| "#35bd58".into()),
             learn_corrections: read_setting(&app, "learn_corrections")?.as_deref() == Some("true")
                 && read_setting(&app, "learning_consent_v048")?.as_deref() == Some("true"),
             language: read_setting(&app, "language")?.unwrap_or_else(|| "es".into()),
@@ -233,9 +261,24 @@ pub async fn settings_patch(app: AppHandle, patch: SettingsPatch) -> Result<(), 
         return Err("La versión del tutorial no es válida".into());
     }
     if let Some(theme) = &patch.theme {
-        if !matches!(theme.as_str(), "system" | "light" | "dark" | "contrast") {
+        if !matches!(theme.as_str(), "system" | "light" | "dark") {
             return Err("El tema seleccionado no es válido".into());
         }
+    }
+    if patch
+        .appearance_style
+        .as_deref()
+        .is_some_and(|value| !matches!(value, "default" | "solid" | "gradient"))
+        || patch
+            .appearance_color
+            .as_deref()
+            .is_some_and(|value| !valid_appearance_color(value))
+        || patch
+            .appearance_color_end
+            .as_deref()
+            .is_some_and(|value| !valid_appearance_color(value))
+    {
+        return Err("El color de la interfaz no es válido".into());
     }
     if let Some(language) = &patch.language {
         if !matches!(language.as_str(), "auto" | "es" | "en") {
@@ -288,6 +331,9 @@ pub async fn settings_patch(app: AppHandle, patch: SettingsPatch) -> Result<(), 
         }
         if let Some(version) = patch.tutorial_version { write_setting(&app, "tutorial_version", &version.to_string())?; }
         if let Some(theme) = patch.theme { write_setting(&app, "theme", &theme)?; }
+        if let Some(style) = patch.appearance_style { write_setting(&app, "appearance_style", &style)?; }
+        if let Some(color) = patch.appearance_color { write_setting(&app, "appearance_color", &color)?; }
+        if let Some(color) = patch.appearance_color_end { write_setting(&app, "appearance_color_end", &color)?; }
         if let Some(enabled) = patch.learn_corrections {
             write_setting(&app, "learn_corrections", if enabled {"true"} else {"false"})?;
             if enabled { write_setting(&app, "learning_consent_v048", "true")?; }
@@ -555,7 +601,7 @@ pub async fn history_delete(app: AppHandle, id: i64) -> Result<(), String> {
 
 fn read_dictionary(connection: &Connection) -> Result<Vec<DictionaryEntry>, String> {
     let mut statement = connection
-        .prepare("SELECT d.term,d.replacement,coalesce(m.source,'manual'),coalesce(m.enabled,1) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term ORDER BY d.term COLLATE NOCASE LIMIT 500")
+        .prepare("SELECT d.term,d.replacement,coalesce(m.source,'manual'),coalesce(m.enabled,1) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE coalesce(m.enabled,1)=1 ORDER BY d.term COLLATE NOCASE LIMIT 500")
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
@@ -625,10 +671,10 @@ pub async fn dictionary_upsert(
     tauri::async_runtime::spawn_blocking(move || {
         let connection = open(&app)?;
         let count: i64 = connection
-            .query_row("SELECT count(*) FROM dictionary", [], |row| row.get(0))
+            .query_row("SELECT count(*) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE coalesce(m.enabled,1)=1", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
         let exists: i64 = connection
-            .query_row("SELECT count(*) FROM dictionary WHERE term=?1", [&term], |row| row.get(0))
+            .query_row("SELECT count(*) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE d.term=?1 AND coalesce(m.enabled,1)=1", [&term], |row| row.get(0))
             .map_err(|error| error.to_string())?;
         if count >= 500 && exists == 0 {
             return Err("El diccionario alcanzó el límite de 500 términos".into());
@@ -764,6 +810,40 @@ fn apply_entries(entries: &[DictionaryEntry], text: &str) -> Result<DictionaryPr
     })
 }
 
+// Keep the exact rules and aliases so Undo restores their behavior, not only a label.
+#[tauri::command]
+pub async fn dictionary_word_set_enabled(
+    app: AppHandle,
+    word: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if word.trim().is_empty() || word.chars().count() > 80 || word.chars().any(char::is_control) {
+        return Err("La palabra no es válida".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut connection = open(&app)?;
+        set_word_enabled_in_connection(&mut connection, &word, enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn set_word_enabled_in_connection(
+    connection: &mut Connection,
+    word: &str,
+    enabled: bool,
+) -> Result<(), String> {
+    let tx = connection.transaction().map_err(|e| e.to_string())?;
+    if enabled {
+        let count: i64 = tx.query_row("SELECT count(*) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE coalesce(m.enabled,1)=1 OR d.replacement=?1 COLLATE NOCASE", [word], |row| row.get(0)).map_err(|e|e.to_string())?;
+        if count > 500 {
+            return Err("El diccionario alcanzó el límite de 500 términos activos".into());
+        }
+    }
+    tx.execute("INSERT INTO dictionary_meta(term,source,enabled) SELECT term,'manual',?2 FROM dictionary WHERE replacement=?1 COLLATE NOCASE ON CONFLICT(term) DO UPDATE SET enabled=excluded.enabled", params![word, enabled]).map_err(|e|e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
 pub(crate) fn apply_dictionary(app: &AppHandle, text: &str) -> Result<DictionaryPreview, String> {
     let connection = open(app)?;
     let aliases = read_learned_aliases(&connection)?;
@@ -776,7 +856,7 @@ pub(crate) fn apply_dictionary(app: &AppHandle, text: &str) -> Result<Dictionary
 
 fn read_learned_aliases(connection: &Connection) -> Result<Vec<DictionaryEntry>, String> {
     let mut statement = connection
-        .prepare("SELECT a.term,a.replacement FROM learned_aliases a JOIN dictionary_meta m ON m.term=a.replacement WHERE m.source='learned' AND m.enabled=1 ORDER BY length(a.term) DESC LIMIT 500")
+        .prepare("SELECT a.term,a.replacement FROM learned_aliases a JOIN dictionary_meta m ON m.term=a.replacement WHERE m.enabled=1 ORDER BY length(a.term) DESC LIMIT 500")
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
@@ -1193,8 +1273,9 @@ fn save_observed_correction_in_connection(
 mod learning_tests {
     use super::{
         apply_entries, clear_single_word_correction, is_vocabulary_prompt_term,
-        reviewable_correction, save_auto_learned_word_in_connection,
-        save_observed_correction_in_connection, save_suggestion_in_connection, DictionaryEntry,
+        read_learned_aliases, reviewable_correction, save_auto_learned_word_in_connection,
+        save_observed_correction_in_connection, save_suggestion_in_connection,
+        set_word_enabled_in_connection, valid_appearance_color, DictionaryEntry,
     };
     use rusqlite::Connection;
     #[test]
@@ -1399,6 +1480,37 @@ mod learning_tests {
             .unwrap();
         assert_eq!(source, "manual");
         assert_eq!(alias, "PostgreSQL");
+        save_auto_learned_word_in_connection(&mut db, "postgre", "PostgreSQL").unwrap();
+        assert_eq!(
+            apply_entries(&read_learned_aliases(&db).unwrap(), "Uso postgre hoy.")
+                .unwrap()
+                .text,
+            "Uso PostgreSQL hoy."
+        );
+        set_word_enabled_in_connection(&mut db, "PostgreSQL", false).unwrap();
+        assert_eq!(
+            apply_entries(&read_learned_aliases(&db).unwrap(), "Uso postgre hoy.")
+                .unwrap()
+                .text,
+            "Uso postgre hoy."
+        );
+        set_word_enabled_in_connection(&mut db, "PostgreSQL", true).unwrap();
+        assert_eq!(
+            apply_entries(&read_learned_aliases(&db).unwrap(), "Uso postgre hoy.")
+                .unwrap()
+                .text,
+            "Uso PostgreSQL hoy."
+        );
+    }
+
+    #[test]
+    fn appearance_accepts_only_hex_colors() {
+        for color in ["#000000", "#FFFFFF", "#16843b"] {
+            assert!(valid_appearance_color(color));
+        }
+        for color in ["red", "#fff", "#zzzzzz", "url(x)", "", "#1234567"] {
+            assert!(!valid_appearance_color(color));
+        }
     }
 }
 

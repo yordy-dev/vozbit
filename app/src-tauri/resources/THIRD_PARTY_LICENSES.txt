@@ -8,6 +8,12 @@ Modified source and build notes: analysis/tools/parakeet-src-v0.6.1 and
 docs/30_CARGA_ANTICIPADA_PARAKEET.md in the complete source project.
 License: MIT. Full license text is distributed at resources/parakeet/LICENSE.
 
+Vozbit resident Parakeet worker (vozbit-parakeet-worker.exe)
+Uses the same parakeet.cpp v0.6.1 model, default decoder and Silero VAD.
+Vozbit sources and reproducible build script: app/native/parakeet_worker.cpp
+and app/native/build-parakeet-worker.ps1. Adds a local stdin PCM protocol
+and keeps the loaded model alive between requests. No model retraining.
+
 Parakeet Ultra Q8_0 model (converted for parakeet.cpp)
 Converted model: https://huggingface.co/mudler/parakeet-cpp-gguf
 Original model: https://huggingface.co/moondream/parakeet-ultra

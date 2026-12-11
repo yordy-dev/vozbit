@@ -1,10 +1,13 @@
 mod audio;
+mod clipboard_paste;
 mod delivery;
 mod diagnostics;
 mod dictation;
 mod formatting;
 mod learning;
 mod notice;
+mod parakeet;
+mod parakeet_core;
 mod resample;
 mod shortcut;
 mod storage;
@@ -124,6 +127,9 @@ pub fn run() {
                 }
             });
             shortcut::register(app.handle());
+            if transcription::selected_engine(app.handle()).ok() == Some(transcription::TranscriptionEngine::ParakeetUltra) {
+                parakeet::warm(app.handle().clone());
+            }
             if storage::read_setting(app.handle(), "start_hidden")
                 .ok()
                 .flatten()
@@ -255,6 +261,7 @@ pub fn run() {
             shortcut::shortcuts_status,
             shortcut::shortcut_action_update,
             storage::dictionary_list,
+            storage::dictionary_word_set_enabled,
             storage::dictionary_upsert,
             storage::dictionary_delete,
             storage::dictionary_apply_removals,

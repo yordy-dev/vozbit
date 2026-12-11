@@ -28,6 +28,11 @@ static TRANSCRIPTION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 pub fn cancel() {
     CANCEL_REQUESTED.store(true, Ordering::Release);
+    crate::parakeet::stop_worker();
+}
+
+pub(crate) fn cancelled() -> bool {
+    CANCEL_REQUESTED.load(Ordering::Acquire)
 }
 
 pub(crate) fn reset_cancel() {
@@ -506,6 +511,28 @@ fn transcribe_pcm_inner(
     if rms < 0.005 {
         return Err("La señal es demasiado baja para transcribir. Revisa el micrófono".into());
     }
+    if engine == TranscriptionEngine::ParakeetUltra {
+        if let Ok(raw) = crate::parakeet::full(app, samples) {
+            return result_from_raw_for_engine(
+                app,
+                &raw.text,
+                language,
+                samples.len() as f64 / 16_000.0,
+                raw.engine_ms,
+                engine,
+            );
+        }
+        if CANCEL_REQUESTED.load(Ordering::Acquire) {
+            return Err("Transcripción cancelada".into());
+        }
+    }
+    let preload = preload.or_else(|| {
+        if engine == TranscriptionEngine::ParakeetUltra {
+            ParakeetPreload::start(app).ok()
+        } else {
+            None
+        }
+    });
     let directory =
         if cfg!(debug_assertions) && std::env::var_os("VOICETEXT_DIAGNOSTICS_DIR").is_some() {
             audio::diagnostic_dir(app)?

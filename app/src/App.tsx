@@ -12,6 +12,8 @@ import { Tutorial } from "./Tutorial";
 import type { AppSettings, AudioDevice, DictationResult, MicLevel, ModelStatus, ShortcutAction, ShortcutBindings } from "./types";
 import { version as appVersion } from "../package.json";
 import "./dictation.css";
+import { appearanceStyle } from "./appearance";
+import { MicrophonePicker } from "./MicrophonePicker";
 
 type View = "home" | "history" | "dictionary" | "settings" | "about" | "help";
 type DictationState = "idle" | "starting" | "recording" | "transcribing";
@@ -20,6 +22,9 @@ type SettingsCategory = "general" | "model" | "output" | "appearance" | "data" |
 const DEFAULT_SETTINGS: AppSettings = {
   tutorial_version: 0,
   theme: "system",
+  appearance_style: "default",
+  appearance_color: "#16843b",
+  appearance_color_end: "#35bd58",
   learn_corrections: false,
   language: "es",
   transcription_engine: "whisper",
@@ -73,8 +78,6 @@ export default function App() {
   const modelsReady = settings.transcription_engine === "parakeet_ultra"
     ? Boolean(model?.parakeet_available && model.parakeet_sha256_ok && model.parakeet_engine_available && model.parakeet_vad_sha256_ok)
     : Boolean(model?.available && model.sha256_ok && model.engine_available && model.vad_sha256_ok);
-  const whisperReady = Boolean(model?.available && model.sha256_ok && model.engine_available && model.vad_sha256_ok);
-  const parakeetReady = Boolean(model?.parakeet_available && model.parakeet_sha256_ok && model.parakeet_engine_available && model.parakeet_vad_sha256_ok);
   const shortcut = shortcuts?.transcription ?? null;
   const unavailableShortcut = shortcuts ? Object.values(shortcuts).find(item => !item.registered) : null;
 
@@ -89,14 +92,14 @@ export default function App() {
       if (expanded && !wasExpanded.current) compactPosition.current = origin;
       const desiredPosition = !expanded && wasExpanded.current && compactPosition.current ? compactPosition.current : origin;
       const width = expanded ? Math.min(960, Math.max(480, window.screen.availWidth - 40)) : 360;
-      let height = expanded ? Math.min(700, Math.max(548, window.screen.availHeight - 55)) : 608;
+      let height = expanded ? Math.min(700, Math.max(548, window.screen.availHeight - 55)) : 500;
       if (!expanded) {
         const [inner, outer, scale] = await Promise.all([
           currentWindow.innerSize(), currentWindow.outerSize(), currentWindow.scaleFactor(),
         ]);
         if (revision !== resizeRevision.current) return;
         // setSize uses the inner size; account for the native title bar and borders.
-        height = Math.round(640 - (outer.height - inner.height) / scale);
+        height = Math.round(540 - (outer.height - inner.height) / scale);
       }
       await currentWindow.setSize(new LogicalSize(width, height));
       if (revision !== resizeRevision.current) return;
@@ -319,7 +322,7 @@ export default function App() {
         try {
           await saveHistory(completed);
           setHistoryRevision((current) => current + 1);
-          messages.push("Guardado automáticamente en Inicio.");
+          messages.push("Guardado en este equipo.");
         } catch (reason) {
           messages.push(`El texto está disponible, pero no se guardó en el historial: ${errorText(reason)}`);
         }
@@ -357,7 +360,7 @@ export default function App() {
         try {
           await saveHistory(completed);
           setHistoryRevision((current) => current + 1);
-          messages.push("Reprocesado y guardado automáticamente en Inicio.");
+          messages.push("Reprocesado y guardado en este equipo.");
         } catch (reason) {
           messages.push(`Reprocesado, pero no guardado en el historial: ${errorText(reason)}`);
         }
@@ -397,35 +400,35 @@ export default function App() {
   const statusDescription = dictationState === "recording" ? `${dictationElapsed.toFixed(1)} de ${dictationMaxSeconds} segundos` : dictationState === "transcribing" ? "El indicador desaparecerá cuando termine." : !modelsReady && model ? "Abre Configuración para comprobar los archivos del motor." : settings.auto_insert ? "Coloca el cursor en un campo de texto y usa tu atajo." : "El texto aparecerá aquí para revisarlo y copiarlo.";
   function openSettings(category: SettingsCategory = "general") { setViewBeforeSettings(view); setSettingsCategory(category); setView("settings"); }
   function leaveExpanded() { setView(view === "settings" ? viewBeforeSettings : "settings"); }
-  function updateFromHome(patch: Partial<AppSettings>) { void patchAppSettings(patch).catch(() => undefined); }
 
   return <>
-    <div className={`vt-app ${expanded ? "vt-app-expanded" : "vt-app-compact"}`} data-theme={settings.theme}>
+    <div className={`vt-app vt-simple ${expanded ? "vt-app-expanded" : "vt-app-compact"}`} data-theme={settings.theme} data-appearance={settings.appearance_style} style={appearanceStyle(settings)}>
       <header className="vt-topbar">
         <VoiceTextLogo />
         {expanded ? <button className="vt-top-action" type="button" onClick={leaveExpanded} aria-label="Volver"><Icon name="arrow-left" size={17}/> {view === "settings" ? "Volver" : "Configuración"}</button> : <button className="vt-top-icon" type="button" onClick={() => openSettings()} aria-label="Abrir Configuración" title="Configuración"><Icon name="settings" size={19}/></button>}
       </header>
 
       {expanded ? <main className="vt-expanded-main">
-        {view === "settings" ? <SettingsPanel initialCategory={settingsCategory} devices={devices} settings={settings} model={model} shortcuts={shortcuts} lastResult={dictationResult} error={settingsError} onPatch={patchAppSettings} onShortcutChange={changeShortcut} onTestMicrophone={() => testInputDevice(settings.preferred_device_id, false)} onRefreshModel={async () => { setModel(await getModelStatus()); setSettingsError(""); }} onRefreshDevices={async () => { setDevices(await listInputDevices()); setSettingsError(""); }} onReprocess={reprocessLast} onHelp={() => setView("help")} onAbout={() => setView("about")} onRepeatTutorial={() => { setView("home"); setShowTutorial(true); }}/>
+        {view === "settings" ? <SettingsPanel initialCategory={settingsCategory} devices={devices} settings={settings} model={model} shortcuts={shortcuts} lastResult={dictationResult} error={settingsError} onPatch={patchAppSettings} onShortcutChange={changeShortcut} onTestMicrophone={() => testInputDevice(settings.preferred_device_id, false)} onRefreshModel={async () => { setModel(await getModelStatus()); setSettingsError(""); }} onRefreshDevices={async () => { setDevices(await listInputDevices()); setSettingsError(""); }} onReprocess={reprocessLast} onHistory={() => setView("history")} onHelp={() => setView("help")} onAbout={() => setView("about")} onRepeatTutorial={() => { setView("home"); setShowTutorial(true); }}/>
         : view === "help" ? <div className="vt-expanded-page"><Help shortcuts={shortcuts} onRepeatTutorial={() => { setView("home"); setShowTutorial(true); }}/></div>
         : <div className="vt-expanded-page"><InfoPage title="Acerca de Vozbit" text="Aplicación independiente de dictado para Windows. Usa motores locales de voz; no requiere cuenta ni suscripción."/></div>}
       </main> : <>
         <main className="vt-compact-main">
-          {view === "dictionary" ? <DictionaryPanel /> : view === "history" ? <><header className="vt-screen-header"><h1>Historial</h1><p>Transcripciones guardadas en este equipo.</p></header><HistoryPanel revision={historyRevision}/></> : <>
+          {view === "dictionary" ? <DictionaryPanel onBack={() => setView("home")} /> : view === "history" ? <><button className="vt-back" onClick={() => openSettings("data")}><Icon name="arrow-left" size={14}/>Aplicación y datos</button><header className="vt-screen-header"><h1>Textos guardados</h1><p>Transcripciones conservadas en este equipo.</p></header><HistoryPanel revision={historyRevision}/></> : <>
             {!inDesktop && <div className="notice">Abre la aplicación de escritorio para usar el micrófono y el motor local.</div>}
             {settingsError && <div className="error vt-action-alert" role="alert"><span>{settingsError}</span><button type="button" onClick={() => openSettings("general")}>Abrir configuración</button></div>}
             {unavailableShortcut && <div className="error vt-action-alert" role="alert"><span>Uno de los atajos no está disponible.</span><button type="button" onClick={() => openSettings("general")}>Cambiar atajo</button></div>}
             <section className={`surface vt-status-card ${dictationState}`} aria-live="polite">
-              <div className="vt-status-heading"><span className={`vt-status-dot ${dictationState === "idle" && !modelsReady ? "warning" : dictationState}`}/><strong>{statusText}</strong></div>
+              <div className="vt-status-heading"><span className={`vt-status-dot ${dictationState === "idle" && !modelsReady ? "warning" : dictationState}`}/><span>{statusText}</span></div>
+              <h1 className="vt-ready-title">{dictationState === "recording" ? "Te escucho." : dictationState === "transcribing" ? "Preparando tu texto." : "Tu voz, donde escribes."}</h1>
               <p>{statusDescription}</p>
-              <div className="vt-shortcut" data-tour="dictation"><span>Tu atajo</span><kbd>{shortcut?.shortcut ?? "Preparando atajo…"}</kbd></div>
+              <div className="vt-shortcut" data-tour="dictation"><span><small>Para dictar</small><strong>{settings.push_to_talk ? "Mantén y suelta" : "Pulsa, habla y pulsa"}</strong></span><kbd>{shortcut?.shortcut ?? "Preparando…"}</kbd></div>
               {dictationState === "recording" && <div className="vt-recording-meter" role="meter" aria-label="Nivel del micrófono" aria-valuemin={0} aria-valuemax={100} aria-valuenow={meter}><span style={{width:`${meter}%`}}/></div>}
             </section>
             <div className="surface vt-source-row">
-              <label>Micrófono<select aria-label="Micrófono desde Inicio" value={settings.preferred_device_id} disabled={!inDesktop || dictationState !== "idle"} onChange={event => updateFromHome({preferred_device_id:event.target.value})}><option value="default">Automático — Windows</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label>
-              <label>Motor local<select aria-label="Motor local desde Inicio" value={settings.transcription_engine} disabled={!inDesktop || !model || dictationState !== "idle"} onChange={event => updateFromHome({transcription_engine:event.target.value as AppSettings["transcription_engine"]})}><option value="parakeet_ultra" disabled={!parakeetReady && settings.transcription_engine !== "parakeet_ultra"}>Parakeet Ultra{!parakeetReady ? " · revisar" : ""}</option><option value="whisper" disabled={!whisperReady && settings.transcription_engine !== "whisper"}>Whisper base{!whisperReady ? " · revisar" : ""}</option></select></label>
+              <div><span className="vt-mic-caption">Micrófono</span><MicrophonePicker label="Micrófono desde Inicio" devices={devices} value={settings.preferred_device_id} disabled={!inDesktop || dictationState !== "idle"} onChange={value => patchAppSettings({preferred_device_id:value})}/></div>
             </div>
+            <button className="vt-dictionary-link" type="button" onClick={() => setView("dictionary")}><Icon name="book" size={17}/><span>Diccionario</span><Icon name="arrow-right" size={16}/></button>
             {dictationResult && (!dictationResult.delivery.sent || copyStatus.startsWith("Recuperado") || copyStatus.includes("no se guardó") || copyStatus.includes("No se pudo")) && <section className="surface vt-recovery-card" aria-label="Texto recuperable">
               <div><strong>Texto recuperable</strong><p>{dictationResult.delivery.reason ?? "Conservamos el dictado para que no pierdas el contenido."}</p></div>
               <p className="vt-recovery-text">{dictationResult.transcript.text}</p>
@@ -435,12 +438,8 @@ export default function App() {
             {dictationError && <div className="error vt-action-alert" role="alert"><span>{dictationError}</span>{!modelsReady && <button type="button" onClick={() => openSettings("model")}>Revisar motor</button>}</div>}
           </>}
         </main>
-        <nav className="vt-bottom-nav" aria-label="Navegación principal">
-          <button className={view === "home" ? "active" : ""} type="button" aria-current={view === "home" ? "page" : undefined} onClick={() => setView("home")}><Icon name="home" size={18}/>Inicio</button>
-          <button className={view === "history" ? "active" : ""} type="button" aria-current={view === "history" ? "page" : undefined} onClick={() => setView("history")}><Icon name="history" size={18}/>Historial</button>
-          <button className={view === "dictionary" ? "active" : ""} type="button" aria-current={view === "dictionary" ? "page" : undefined} onClick={() => setView("dictionary")}><Icon name="book" size={18}/>Diccionario</button>
-        </nav>
       </>}
+      <footer className="vt-simple-footer"><i/>En este equipo<span>Sin cuenta. Sin interrupciones.</span></footer>
     </div>
     {showTutorial && <Tutorial theme={settings.theme} navigate={setView} finish={() => void finishTutorial()} />}
   </>;

@@ -120,7 +120,10 @@ export interface BackupResult {
 
 export interface AppSettings {
   tutorial_version: number;
-  theme: "system" | "light" | "dark" | "contrast";
+  theme: "system" | "light" | "dark";
+  appearance_style: "default" | "solid" | "gradient";
+  appearance_color: string;
+  appearance_color_end: string;
   learn_corrections: boolean;
   language: "auto" | "es" | "en";
   transcription_engine: "whisper" | "parakeet_ultra";

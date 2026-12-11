@@ -26,6 +26,21 @@ pub(crate) struct AudioStreamSink {
 }
 
 impl AudioStreamSink {
+    pub(crate) fn channel(capacity: usize) -> (Self, Receiver<AudioChunk>, Arc<AtomicBool>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let overflow = Arc::new(AtomicBool::new(false));
+        (
+            Self {
+                sender,
+                overflow: overflow.clone(),
+                pending: Vec::new(),
+                sample_rate: 0,
+            },
+            receiver,
+            overflow,
+        )
+    }
+
     pub(crate) fn push(&mut self, samples: &[f32], sample_rate: u32) {
         if samples.is_empty() || self.overflow.load(Ordering::Acquire) {
             return;

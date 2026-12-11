@@ -46,13 +46,13 @@ assert(!files["src/App.tsx"].includes("vt-home-actions"), "Inicio todavía muest
 assert(files["src/App.tsx"].includes("vt-recovery-card"), "Inicio no conserva una recuperación contextual cuando falla la entrega");
 assert(!files["src/DictionaryPanel.tsx"].includes("Probar una frase"), "Diccionario todavía muestra la prueba de frases");
 assert(!files["src/DictionaryPanel.tsx"].includes("Aprender al corregir"), "Diccionario todavía duplica el control de aprendizaje");
-assert(files["src/DictionaryPanel.tsx"].includes("Guardar cambios") && files["src/DictionaryPanel.tsx"].includes("Cancelar"), "Diccionario no confirma los retiros pendientes");
+assert(files["src/DictionaryPanel.tsx"].includes("dictionary_word_set_enabled") && files["src/DictionaryPanel.tsx"].includes("Deshacer"), "Diccionario no permite retirar y deshacer sin perder variantes");
 assert(!files["src/DictionaryPanel.tsx"].includes(">Editar<") && !files["src/DictionaryPanel.tsx"].includes(">Desactivar<"), "Diccionario conserva acciones que el usuario pidió retirar");
 assert(!files["src/HistoryPanel.tsx"].includes("<details"), "Historial todavía usa un menú details nativo");
 assert(files["src/Icons.tsx"].includes('"arrow-left"') && files["src/Icons.tsx"].includes('"rotate-ccw"'), "Faltan iconos coherentes para navegación y restablecimiento");
 assert(files["src/SettingsPanel.tsx"].includes("<Icon name={item.icon}"), "Las categorías de Configuración no tienen apoyo visual");
 assert(files["src/App.tsx"].includes("data-theme={settings.theme}"), "El tema guardado no se aplica a la interfaz");
-assert(["system", "light", "dark", "contrast"].every(theme => files["src/SettingsPanel.tsx"].includes(`[\"${theme}\"`)), "Faltan variantes de tema en Apariencia");
+assert(["system", "light", "dark"].every(theme => files["src/SettingsPanel.tsx"].includes(`[\"${theme}\"`)) && !files["src/SettingsPanel.tsx"].includes('["contrast"'), "Los temas no corresponden al diseño aprobado");
 assert(files["src-tauri/src/storage.rs"].includes("El tema seleccionado no es válido"), "El backend no valida el tema antes de guardarlo");
 assert(files["src-tauri/src/storage.rs"].includes("transcription_to_clipboard"), "Falta persistencia para la transcripción al portapapeles");
 assert(files["src-tauri/src/shortcut.rs"].includes("ShortcutAction") && files["src-tauri/src/shortcut.rs"].includes("shortcut_action_update"), "Los atajos fijos no se pueden configurar por acción");

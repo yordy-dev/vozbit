@@ -1,6 +1,7 @@
 # Research material, original app artifacts, local profiles and diagnostic binaries.
 /analysis/
 /artifacts/
+/.metrics/
 /design_draft.md
 *.sqlite
 *.sqlite3
@@ -18,6 +19,7 @@
 !/docs/46_AUDITORIA_UI_RELEASE_V0.5.11.md
 !/docs/47_INFORME_RELEASE_V0.5.11.md
 !/docs/48_ATAJOS_Y_PORTAPAPELES_V0.5.12.md
+!/docs/56_ENTREGA_DICTADO_LOCAL_0.6.1.md
 !/docs/reviews/
 /docs/reviews/*
 !/docs/reviews/fluent2/

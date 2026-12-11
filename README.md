@@ -32,6 +32,8 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 
 ## Así se ve Vozbit
 
+Las siguientes capturas corresponden a 0.5.13. La versión 0.6.1 simplifica Inicio y Diccionario y reúne las opciones secundarias en Ajustes.
+
 | Inicio compacto | Historial local | Diccionario personal |
 | --- | --- | --- |
 | ![Pantalla principal compacta de Vozbit](docs/screenshots/v0.5.13/inicio-v0513.png) | ![Historial local de Vozbit](docs/screenshots/v0.5.13/historial-v0513.png) | ![Diccionario personal de Vozbit](docs/screenshots/v0.5.13/diccionario-v0513.png) |
@@ -40,9 +42,7 @@ El indicador de grabación y procesamiento se mantiene separado de la ventana pr
 
 ### Apariencias
 
-| Sistema | Claro | Oscuro | Contraste |
-| --- | --- | --- | --- |
-| ![Tema Sistema](docs/images/05-inicio-sistema.png) | ![Tema Claro](docs/images/06-inicio-claro.png) | ![Tema Oscuro](docs/images/07-inicio-oscuro.png) | ![Tema Contraste](docs/images/08-inicio-contraste.png) |
+En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento con un color único o un degradado. Los colores del indicador flotante conservan su significado: grabación, procesamiento y error.
 
 ## Cómo se usa
 
@@ -68,7 +68,7 @@ El indicador de grabación y procesamiento se mantiene separado de la ventana pr
 ### Dictado y entrega
 
 - Atajos globales configurables para transcribir, cancelar, reprocesar y agregar una palabra seleccionada.
-- Selección de micrófono e idioma desde la aplicación.
+- Selección de micrófono desde Inicio, con un desplegable propio; idioma y motor en Ajustes.
 - Entrega al campo de texto activo mediante funciones locales de Windows.
 - Indicador flotante para grabación, procesamiento, finalización y errores.
 - Reprocesamiento del último audio y copia automática opcional al portapapeles.
@@ -77,6 +77,8 @@ El indicador de grabación y procesamiento se mantiene separado de la ventana pr
 ### Transcripción y formato
 
 - Parakeet Ultra y Whisper base como motores locales seleccionables.
+- Parakeet residente: comienza a reconocer durante la grabación y entrega el párrafo completo al terminar. Se conservan el modelo y el decodificador; una unión dudosa se recupera con el audio completo.
+- Pegado completo en una sola operación, con comprobación del contenido cuando el editor la permite.
 - Detección de voz con Silero VAD.
 - Corrección de texto, espacio final y formato de números configurables.
 - Conversión opcional de expresiones matemáticas dictadas a símbolos.
@@ -87,13 +89,13 @@ El indicador de grabación y procesamiento se mantiene separado de la ventana pr
 - Modo privado para dictar sin historial, aprendizaje ni audio disponible para reprocesar.
 - Diccionario de términos y reemplazos personalizados.
 - Aprendizaje opcional de correcciones realizadas después del dictado.
-- Lista unificada de términos manuales, palabras aprendidas y correcciones pendientes.
+- Diccionario compacto de términos manuales y aprendidos, con eliminación mediante la X de cada término.
 - Respaldo local y diagnóstico exportable sin incluir audio ni texto dictado.
 
 ## Descargar y empezar
 
 1. Descarga la [versión más reciente](https://github.com/yordy-dev/vozbit/releases/latest).
-2. Ejecuta `Vozbit_0.5.13_x64-setup.exe`.
+2. Ejecuta `Vozbit_0.6.1_x64-setup.exe`.
 3. Abre Vozbit y completa el tutorial inicial.
 4. Elige el micrófono y el motor local en **Configuración**.
 5. Coloca el cursor en un campo de texto y pulsa `Ctrl + Shift + Space`.
@@ -102,7 +104,9 @@ El indicador de grabación y procesamiento se mantiene separado de la ventana pr
 > El instalador incluye los motores, los modelos locales y WebView2 para funcionar sin descargas adicionales durante la instalación. Por eso el archivo ocupa aproximadamente 1 GB.
 
 > [!WARNING]
-> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.5.13.txt`, incluido en la Release.
+> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.6.1.txt`, incluido en la Release.
+
+Los resultados medidos del reconocimiento y del pegado están en el [informe de 0.6.1](docs/56_ENTREGA_DICTADO_LOCAL_0.6.1.md). Son pruebas concretas, no una garantía de latencia o precisión para cualquier equipo.
 
 ## Requisitos y compatibilidad
 
@@ -149,6 +153,8 @@ npm run tauri -- build --bundles nsis
 ```
 
 Los modelos grandes se distribuyen como recursos de las [Releases](https://github.com/yordy-dev/vozbit/releases). `fetch-models.ps1` descarga las versiones fijadas y comprueba sus hashes SHA-256.
+
+El trabajador nativo de Parakeet se distribuye junto a su código y las [instrucciones para reconstruirlo](app/native/README.md).
 
 ### Recursos del README
 

@@ -3,16 +3,13 @@ import { Icon, VoiceTextLogo } from "./Icons";
 import "./tutorial.css";
 
 type TourView = "home" | "settings" | "dictionary";
-type Theme = "system" | "light" | "dark" | "contrast";
+type Theme = "system" | "light" | "dark";
 type TourStep = { view: TourView; target?: string; title: string; text: string };
 type Box = { left: number; top: number; width: number; height: number; bottom: number };
 
 const steps: TourStep[] = [
-  { view: "home", target: '[data-tour="dictation"]', title: "Dicta en otro editor", text: "Pon el cursor en otro editor y usa tu atajo. La prueba de Inicio no inserta texto." },
-  { view: "settings", target: '[data-tour="shortcut"]', title: "Tu atajo de dictado", text: "Púlsalo dos veces, o mantén las teclas y suéltalas. La mini indica grabación y procesamiento." },
-  { view: "settings", target: '[data-tour="delivery"]', title: "Dónde aparece el texto", text: "Elige «Escribir en el campo activo» para dictar fuera de Vozbit. El modo manual deja el texto en Inicio." },
-  { view: "dictionary", target: '[data-tour="dictionary-form"]', title: "Enseña tus palabras", text: "Añade términos y correcciones. Aprender desde otros editores requiere activación y revisión." },
-  { view: "home", title: "Sigue en la bandeja", text: "Cerrar la ventana no detiene Vozbit. Clic izquierdo para abrir; clic derecho para Ayuda o Salir." },
+  { view: "home", target: '[data-tour="dictation"]', title: "Habla donde escribes", text: "Coloca el cursor en tu editor y usa tu atajo. La pastilla indica cuándo grabas y cuándo se prepara el texto." },
+  { view: "dictionary", target: '[data-tour="dictionary-form"]', title: "Tus palabras, a tu manera", text: "Añade una palabra y pulsa Listo. Para aprender al corregir, activa la opción en Ajustes → Texto y diccionario. Al cerrar, Vozbit sigue en la bandeja." },
 ];
 
 function placeCard(box: Box | null, width: number, height: number) {
@@ -97,7 +94,7 @@ export function Tutorial({ theme, navigate, finish }: { theme: Theme; navigate: 
     return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); window.clearTimeout(lateTimer); window.removeEventListener("resize", update); window.removeEventListener("scroll", update, true); };
   }, [started, step]);
 
-  if (!started) return <div className="tour-layer" data-theme={theme} ref={dialog} role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-description"><div className="tour-scrim"/><div className="tour-welcome" ref={welcome}><button className="tour-close" type="button" aria-label="Omitir tutorial" onClick={finish}>×</button><span className="tour-eyebrow">BIENVENIDO A VOZBIT</span><div className="tour-mark"><VoiceTextLogo/></div><h2 id="tour-title" tabIndex={-1}>Tu voz, donde escribes</h2><p id="tour-description">Cinco pasos breves para dictar, elegir el atajo y enseñar tus palabras. No cambiaremos tus ajustes.</p><div className="tour-actions"><button className="tour-link" type="button" onClick={finish}>Entrar sin tutorial</button><button className="tour-primary" type="button" onClick={() => setStarted(true)}>Ver recorrido <Icon name="arrow-right" size={15}/></button></div></div></div>;
+  if (!started) return <div className="tour-layer" data-theme={theme} ref={dialog} role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-description"><div className="tour-scrim"/><div className="tour-welcome" ref={welcome}><button className="tour-close" type="button" aria-label="Omitir tutorial" onClick={finish}>×</button><span className="tour-eyebrow">BIENVENIDO A VOZBIT</span><div className="tour-mark"><VoiceTextLogo/></div><h2 id="tour-title" tabIndex={-1}>Tu voz, donde escribes</h2><p id="tour-description">Dos pasos para dictar y guardar tus palabras. Puedes omitirlos y empezar.</p><div className="tour-actions"><button className="tour-link" type="button" onClick={finish}>Entrar sin tutorial</button><button className="tour-primary" type="button" onClick={() => setStarted(true)}>Ver recorrido <Icon name="arrow-right" size={15}/></button></div></div></div>;
 
   const current = steps[step];
   const placement = placeCard(box, Math.min(size.width, window.innerWidth - 24), size.height);
