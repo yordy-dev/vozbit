@@ -197,6 +197,7 @@ export function SettingsPanel(p: Props) {
         <div className="surface settings-card">
           <Row title="Aprender de mis correcciones" hint="Lee el campo del último dictado durante 30 segundos. Todo se procesa localmente.">{toggle("learn_corrections", "Aprender de mis correcciones")}</Row>
           <Row title="Transcripción a portapapeles" hint="Copia cada dictado al terminar.">{toggle("transcription_to_clipboard", "Transcripción a portapapeles")}</Row>
+          <Row title="Enviar con Enter" hint="Pulsa Enter después de pegar el texto completo. En chats y búsquedas suele enviar; en documentos puede crear una línea.">{toggle("send_enter_after_paste", "Enviar con Enter")}</Row>
         </div>
         {p.settings.private_mode && <p className="vt-privacy-note">El modo privado está activo: el aprendizaje está pausado.</p>}
         <details className="vt-advanced"><summary>Más opciones de texto</summary>

@@ -3,12 +3,15 @@ use std::sync::{mpsc, Mutex};
 use windows_sys::Win32::{Foundation::{LPARAM, LRESULT, WPARAM}, System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
     UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, VK_TAB, VK_CONTROL, VK_MENU}, WindowsAndMessaging::*}};
 static EVENTS: Mutex<Option<mpsc::Sender<Intent>>> = Mutex::new(None);
+static REVISION:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+pub(crate) fn revision()->u64{REVISION.load(std::sync::atomic::Ordering::Acquire)}
 pub(crate) fn now_ms()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
 #[derive(Clone, Copy)]
 pub(crate) enum Action { Pointer(i32,i32), Keyboard }
 #[derive(Clone, Copy)]
 pub(crate) struct Intent { pub action: Action, pub at: u64 }
 fn emit(action: Action) {
+    REVISION.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
     if let Ok(sender) = EVENTS.lock() { if let Some(sender) = sender.as_ref() { let _ = sender.send(Intent {action, at: now_ms()}); } }
 }
 unsafe extern "system" fn mouse(code:i32, message:WPARAM, data:LPARAM) -> LRESULT {

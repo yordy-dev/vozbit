@@ -43,7 +43,7 @@ impl Planner {
         let (cut, end) = if final_audio {
             (self.samples.len(), self.samples.len())
         } else {
-            if remaining < 6 * rate {
+            if remaining < self.step(rate) {
                 return None;
             }
             let silence = rate / 2;
@@ -52,15 +52,15 @@ impl Planner {
                 (tail.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / silence as f64).sqrt();
             if rms < 0.0015 {
                 (self.samples.len() - rate / 4, self.samples.len())
-            } else if remaining >= 7 * rate {
-                // A second of future audio and three seconds of left context protect
+            } else if remaining >= self.step(rate)+self.lookahead(rate) {
+                // Half a second of future audio and three seconds of left context protect
                 // words at a forced boundary. Ownership is reconciled by timestamps.
-                (self.owned + 6 * rate, self.owned + 7 * rate)
+                (self.owned + self.step(rate), self.owned + self.step(rate)+self.lookahead(rate))
             } else {
                 return None;
             }
         };
-        let start = self.owned.saturating_sub(3 * rate);
+        let start = self.owned.saturating_sub(self.context(rate));
         let window = Window {
             samples: self.samples[start..end].to_vec(),
             offset: start as f64 / rate as f64,
@@ -70,6 +70,9 @@ impl Planner {
         self.owned = cut;
         Some(window)
     }
+    fn step(&self,rate:usize)->usize{3*rate}
+    fn lookahead(&self,rate:usize)->usize{rate/2}
+    fn context(&self,rate:usize)->usize{3*rate}
 }
 
 #[derive(Default)]
@@ -90,12 +93,10 @@ impl Transcript {
             return Ok(());
         }
         let anchor = find_anchor(&self.words, &words, window.offset);
-        if let Some((a, b, _, _)) = anchor {
-            // An offline model capitalizes the first word of each decode. At a
-            // mid-sentence overlap retain the established casing of that word.
-            preserve_case(&self.words[a], &mut words[b], b);
-            self.words.truncate(a);
-            self.words.extend(words.into_iter().skip(b));
+        if let Some((_, b, matched, _)) = anchor {
+            // Keep already-owned words stable. A new decode must confirm the
+            // committed suffix before appending; it cannot rewrite that prefix.
+            self.words.extend(words.into_iter().skip(b+matched));
             return Ok(());
         }
         // No shared speech is also valid when the boundary lies in silence.
@@ -161,6 +162,7 @@ fn find_anchor(old: &[Word], new: &[Word], offset: f64) -> Option<Anchor> {
     for a in old.len().saturating_sub(32)..old.len() {
         for b in 0..new.len().min(32) {
             if let Some((matched, distance)) = candidate(&old[a..], &new[b..], offset) {
+                if a+matched!=old.len(){continue;}
                 if better_anchor(anchor, matched, distance) {
                     anchor = Some((a, b, matched, distance));
                 }
@@ -170,30 +172,6 @@ fn find_anchor(old: &[Word], new: &[Word], offset: f64) -> Option<Anchor> {
     anchor
 }
 
-fn preserve_case(old: &Word, new: &mut Word, position: usize) {
-    if position != 0
-        || !old
-            .text
-            .chars()
-            .find(|c| c.is_alphabetic())
-            .is_some_and(|c| c.is_lowercase())
-    {
-        return;
-    }
-    let mut lowered = false;
-    new.text = new
-        .text
-        .chars()
-        .flat_map(|c| {
-            if !lowered && c.is_alphabetic() {
-                lowered = true;
-                c.to_lowercase().collect::<Vec<_>>()
-            } else {
-                vec![c]
-            }
-        })
-        .collect();
-}
 
 fn normalize(text: &str) -> String {
     text.chars()
@@ -205,6 +183,17 @@ fn normalize(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_pause_can_start_recognition_at_three_seconds(){
+        let mut planner=Planner::default();planner.append(&vec![0.1;40000],16000).unwrap();planner.append(&vec![0.0;8000],16000).unwrap();let window=planner.next(false).expect("Do not wait six seconds after a short sentence");assert_eq!(window.until,2.75);assert_eq!(window.samples.len(),48000);
+    }
+    #[test]
+    fn context_cannot_replace_a_previously_committed_word_with_a_new_accent(){
+        let words=["La","clase","explica","la","ecuación","y","después","dicto","nombres"];
+        let mut transcript=Transcript::default();let initial=words.iter().enumerate().map(|(i,text)|word(text,i as f64*0.5+0.1)).collect();
+        transcript.append(initial,&window(0.0,5.0,0.0)).unwrap();let mut changed=words.iter().enumerate().map(|(i,text)|word(if *text=="dicto"{"dictó"}else{text},i as f64*0.5+0.1)).collect::<Vec<_>>();changed.push(word("exactos",5.5));
+        transcript.append(changed,&window(5.0,7.0,0.0)).unwrap();assert_eq!(transcript.text(),"La clase explica la ecuación y después dicto nombres exactos");
+    }
     fn word(text: &str, time: f64) -> Word {
         Word {
             text: text.into(),
@@ -245,10 +234,10 @@ mod tests {
     #[test]
     fn short_dictation_stays_whole_and_pause_has_context() {
         let mut p = Planner::default();
-        p.append(&vec![0.1; 5 * 16000], 16000).unwrap();
+        p.append(&vec![0.1; 2 * 16000], 16000).unwrap();
         assert!(p.next(false).is_none());
         let w = p.next(true).unwrap();
-        assert_eq!(w.samples.len(), 5 * 16000);
+        assert_eq!(w.samples.len(), 2 * 16000);
         let mut p = Planner::default();
         p.append(&vec![0.1; 6 * 16000], 16000).unwrap();
         p.append(&vec![0.0; 8000], 16000).unwrap();

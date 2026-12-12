@@ -18,7 +18,7 @@ try {
   server=createServer((request,response)=>{
     const page=request.url==='/b'?'b':request.url==='/a'?'a':'notes';
     response.setHeader('Content-Type','text/html; charset=utf-8');
-    response.end(`<!doctype html><meta charset="utf-8"><title>Vozbit test ${page}</title><style>body{font:16px system-ui;margin:25px}textarea,[contenteditable]{display:block;width:90%;height:160px;margin:20px 0;border:1px solid #999;white-space:pre-wrap;overflow:auto}input{display:block}</style><h1>${page==='notes'?'Lectura sin elegir otro destino':'Chat '+page.toUpperCase()}</h1><form onsubmit="window.submits++;return false">${page==='notes'?'<p>Un artículo para consultar mientras se dicta.</p><input id="auto" autofocus value="Buscador automático">':page==='a'?'<textarea id="target" aria-label="Mensaje"></textarea><input id="second" aria-label="Segundo campo">':'<input id="auto" autofocus value="Buscador automático"><div id="target" contenteditable="true" role="textbox" aria-label="Mensaje"></div>'}</form><script>window.inputs=0;window.submits=0;document.addEventListener('input',()=>window.inputs++);</script>`);
+    response.end(`<!doctype html><meta charset="utf-8"><title>Vozbit test ${page}</title><style>body{font:16px system-ui;margin:25px}textarea,[contenteditable]{display:block;width:90%;height:160px;margin:20px 0;border:1px solid #999;white-space:pre-wrap;overflow:auto}input{display:block}</style><h1>${page==='notes'?'Lectura sin elegir otro destino':'Chat '+page.toUpperCase()}</h1><form onsubmit="window.submits++;return false">${page==='notes'?'<p>Un artículo para consultar mientras se dicta.</p><input id="auto" autofocus value="Buscador automático">':page==='a'?'<textarea id="target" aria-label="Mensaje"></textarea><input id="second" aria-label="Segundo campo">':'<input id="auto" autofocus value="Buscador automático"><div id="target" contenteditable="true" role="textbox" aria-label="Mensaje"></div>'}</form><script>window.inputs=0;window.submits=0;document.addEventListener('input',()=>window.inputs++);window.enters=0;window.submitted=null;window.submitOnEnter=false;document.addEventListener('keydown',event=>{if(event.key!=='Enter'||event.ctrlKey||event.shiftKey||event.altKey||event.metaKey||!['target','second'].includes(event.target.id))return;window.enters++;if(!window.submitOnEnter)return;event.preventDefault();window.submits++;const t=event.target;window.submitted='value'in t?t.value:t.innerText;if('value'in t)t.value='';else t.innerText='';});</script>`);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const base=`http://127.0.0.1:${server.address().port}`;
@@ -44,7 +44,7 @@ try {
     const page=message.page??'a';
     if(message.operation==='focus'){
       if(!targets.has(page))await newPage(page,base+'/'+page);
-      await evaluate(page,`(()=>{const t=document.querySelector('#target');if('value' in t)t.value=${JSON.stringify(message.value??'')};else t.innerText=${JSON.stringify(message.value??'')};window.inputs=0;window.submits=0;document.querySelector('#second')?.setAttribute('value','');})()`);
+      await evaluate(page,`(()=>{const t=document.querySelector('#target');if('value' in t)t.value=${JSON.stringify(message.value??'')};else t.innerText=${JSON.stringify(message.value??'')};window.inputs=0;window.submits=0;window.enters=0;window.submitted=null;window.submitOnEnter=${Boolean(message.submit_on_enter)};document.querySelector('#second')?.setAttribute('value','');})()`);
       await rpc('Page.bringToFront',{},sessions.get(page));
       const activation=spawn('pwsh',['-NoProfile','-File',join(root,'tests/activate-test-window.ps1'),'-TargetProcessId',String(chrome.pid)],{stdio:'ignore',windowsHide:true});
       if(await new Promise(r=>activation.on('exit',r))!==0)throw Error('Native browser activation failed');
@@ -71,7 +71,7 @@ try {
     if(message.operation==='reload'){await rpc('Page.reload',{},sessions.get(page));await pause(200);await loaded(page);return {reloaded:true};}
     if(message.operation==='freeze'||message.operation==='resume'){await rpc('Page.setWebLifecycleState',{state:message.operation==='freeze'?'frozen':'active'},sessions.get(page));return {state:message.operation};}
     if(message.operation==='read'){
-      const values={};for(const name of ['a','b','notes']){if(!targets.has(name))continue;values[name]=await evaluate(name,`(()=>{const t=document.querySelector('#target');return{value:t?('value' in t?t.value:t.innerText):null,second:document.querySelector('#second')?.value,auto:document.querySelector('#auto')?.value,inputs:window.inputs,submits:window.submits,visible:document.visibilityState};})()`);}return values;
+      const values={};for(const name of ['a','b','notes']){if(!targets.has(name))continue;values[name]=await evaluate(name,`(()=>{const t=document.querySelector('#target');return{value:t?('value' in t?t.value:t.innerText):null,second:document.querySelector('#second')?.value,auto:document.querySelector('#auto')?.value,inputs:window.inputs,submits:window.submits,enters:window.enters,submitted:window.submitted,visible:document.visibilityState};})()`);}return values;
     }
     throw Error('Unknown fixture command');
   }

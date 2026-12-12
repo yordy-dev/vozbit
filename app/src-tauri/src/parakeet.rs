@@ -18,14 +18,14 @@ const WORKER_SHA256: &str = "1d5be6a73115d1651ce957c14d8ad9d92acd8face2c061477bb
 static POOL: Mutex<Option<Worker>> = Mutex::new(None);
 static ACTIVE: Mutex<Option<Arc<Mutex<Child>>>> = Mutex::new(None);
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct RawWord {
     w: String,
     start: f64,
     end: f64,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 struct Output {
     #[serde(default)]
     ready: bool,
@@ -305,7 +305,7 @@ fn run(
         receiver,
         aborted,
         prefetched,
-        |window, rate, transcript, total_ms| decode(&app, window, rate, transcript, total_ms),
+        |window, rate| decode(&app, window, rate),
     )
 }
 
@@ -313,29 +313,81 @@ fn run_audio(
     receiver: Receiver<crate::streaming_core::AudioChunk>,
     aborted: Arc<AtomicBool>,
     prefetched: Arc<AtomicU32>,
-    mut decode_window: impl FnMut(
-        &crate::parakeet_core::Window,
-        u32,
-        &mut Transcript,
-        &mut u128,
-    ) -> Result<(), String>,
+    decode_window: impl FnMut(&crate::parakeet_core::Window,u32)->Result<Output,String>,
 ) -> Result<(ResultText, usize), String> {
-    let mut planner = Planner::default();
-    let mut transcript = Transcript::default();
-    let mut engine_ms = 0;
-    while let Ok(chunk) = receiver.recv() {
-        ensure_active(&aborted)?;
-        planner.append(&chunk.samples, chunk.sample_rate)?;
-        while let Some(window) = planner.next(false) {
-            decode_window(&window, planner.rate, &mut transcript, &mut engine_ms)?;
-            prefetched.fetch_add(1, Ordering::Release);
+    run_planned_audio(receiver,aborted,prefetched,Planner::default(),decode_window)
+}
+
+fn drain_audio(receiver:&Receiver<crate::streaming_core::AudioChunk>,planner:&mut Planner)->Result<bool,String>{
+    loop{match receiver.try_recv(){
+        Ok(chunk)=>planner.append(&chunk.samples,chunk.sample_rate)?,
+        Err(mpsc::TryRecvError::Empty)=>return Ok(false),
+        Err(mpsc::TryRecvError::Disconnected)=>return Ok(true),
+    }}
+}
+
+struct CachedOutput {
+    frames: usize,
+    offset: f64,
+    output: Output,
+}
+
+struct AudioDecoding {
+    planner: Planner,
+    transcript: Transcript,
+    engine_ms: u128,
+    cached: Option<CachedOutput>,
+    aborted: Arc<AtomicBool>,
+    prefetched: Arc<AtomicU32>,
+}
+
+impl AudioDecoding {
+    fn pending(&mut self, receiver: &Receiver<crate::streaming_core::AudioChunk>,
+        decode: &mut impl FnMut(&crate::parakeet_core::Window,u32)->Result<Output,String>) -> Result<bool,String> {
+        while let Some(window)=self.planner.next(false) {
+            ensure_active(&self.aborted)?;
+            self.preview(&window,decode)?;
+            self.prefetched.fetch_add(1,Ordering::Release);
+            if drain_audio(receiver,&mut self.planner)? { return Ok(true); }
         }
+        Ok(false)
     }
-    ensure_active(&aborted)?;
-    if let Some(window) = planner.next(true) {
-        decode_window(&window, planner.rate, &mut transcript, &mut engine_ms)?;
+
+    fn preview(&mut self, window: &crate::parakeet_core::Window,
+        decode: &mut impl FnMut(&crate::parakeet_core::Window,u32)->Result<Output,String>) -> Result<(),String> {
+        let output=decode(window,self.planner.rate)?;
+        let frames=(window.offset*self.planner.rate as f64).round() as usize+window.samples.len();
+        self.cached=Some(CachedOutput{frames,offset:window.offset,output:output.clone()});
+        append_output(output,window,&mut self.transcript,&mut self.engine_ms)
     }
-    finish_audio(transcript, engine_ms, planner.frames())
+
+    fn finish(mut self, decode: &mut impl FnMut(&crate::parakeet_core::Window,u32)->Result<Output,String>) -> Result<(ResultText,usize),String> {
+        if let Some(window)=self.planner.next(true) {
+            let (output,window)=match self.cached.take().filter(|cached|cached.frames==self.planner.frames()) {
+                Some(mut cached)=>{
+                    cached.output.engine_ms=0;
+                    (cached.output,crate::parakeet_core::Window{samples:vec![],offset:cached.offset,from:window.from,until:window.until})
+                },
+                None=>(decode(&window,self.planner.rate)?,window),
+            };
+            append_output(output,&window,&mut self.transcript,&mut self.engine_ms)?;
+        }
+        finish_audio(self.transcript,self.engine_ms,self.planner.frames())
+    }
+}
+
+fn run_planned_audio(receiver: Receiver<crate::streaming_core::AudioChunk>, aborted: Arc<AtomicBool>,
+    prefetched: Arc<AtomicU32>, planner: Planner,
+    mut decode: impl FnMut(&crate::parakeet_core::Window,u32)->Result<Output,String>) -> Result<(ResultText,usize),String> {
+    let mut state=AudioDecoding{planner,transcript:Transcript::default(),engine_ms:0,cached:None,aborted,prefetched};
+    while let Ok(chunk)=receiver.recv() {
+        ensure_active(&state.aborted)?;
+        state.planner.append(&chunk.samples,chunk.sample_rate)?;
+        if drain_audio(&receiver,&mut state.planner)? { break; }
+        if state.pending(&receiver,&mut decode)? { break; }
+    }
+    ensure_active(&state.aborted)?;
+    state.finish(&mut decode)
 }
 
 fn finish_audio(
@@ -362,12 +414,9 @@ fn decode(
     app: &AppHandle,
     window: &crate::parakeet_core::Window,
     rate: u32,
-    transcript: &mut Transcript,
-    total_ms: &mut u128,
-) -> Result<(), String> {
+) -> Result<Output, String> {
     let pcm = resample::to_16khz(&window.samples, rate)?;
-    let output = with_worker(app, |worker| worker.transcribe(&pcm))?;
-    append_output(output, window, transcript, total_ms)
+    with_worker(app, |worker| worker.transcribe(&pcm))
 }
 
 fn append_output(
@@ -405,6 +454,28 @@ mod tests {
     use crate::streaming_core::AudioChunk;
     use std::path::PathBuf;
 
+    fn test_output(offset:f64)->Output{
+        Output{text:"uno dos".into(),words:vec![RawWord{w:"uno".into(),start:2.2-offset,end:2.4-offset},RawWord{w:"dos".into(),start:3.2-offset,end:3.4-offset}],..Output::default()}
+    }
+
+    #[test]
+    fn closed_capture_decodes_the_backlog_once_instead_of_replaying_windows(){
+        let(sender,receiver)=mpsc::channel();for _ in 0..24{sender.send(AudioChunk{sample_rate:16000,samples:vec![0.1;8000]}).unwrap();}drop(sender);
+        let mut calls=0;let result=run_audio(receiver,Arc::new(AtomicBool::new(false)),Arc::new(AtomicU32::new(0)),|window,_|{calls+=1;assert_eq!(window.samples.len(),12*16000);Ok(test_output(0.0))}).unwrap();
+        assert_eq!(calls,1);assert_eq!(result.1,12*16000);assert_eq!(result.0.text,"uno dos");
+    }
+
+    #[test]
+    fn final_lookahead_is_reused_only_when_every_captured_sample_was_decoded(){
+        for extra in [false,true]{
+            let(sender,receiver)=mpsc::channel();sender.send(AudioChunk{sample_rate:16000,samples:vec![0.1;56000]}).unwrap();let mut sender=Some(sender);let mut calls=0;
+            let result=run_audio(receiver,Arc::new(AtomicBool::new(false)),Arc::new(AtomicU32::new(0)),|window,_|{
+                calls+=1;if let Some(sender)=sender.take(){if extra{sender.send(AudioChunk{sample_rate:16000,samples:vec![0.1]}).unwrap();}drop(sender);}Ok(test_output(window.offset))
+            }).unwrap();
+            assert_eq!(calls,if extra{2}else{1});assert_eq!(result.1,56000+usize::from(extra));assert_eq!(result.0.text,"uno dos");
+        }
+    }
+
     #[test]
     fn cancelled_audio_is_never_returned_or_decoded() {
         let (sender, receiver) = mpsc::channel();
@@ -419,7 +490,7 @@ mod tests {
             receiver,
             Arc::new(AtomicBool::new(true)),
             Arc::new(AtomicU32::new(0)),
-            |_, _, _, _| panic!("Una sesión cancelada no debe reconocer ni entregar texto"),
+            |_, _| panic!("Una sesión cancelada no debe reconocer ni entregar texto"),
         );
         assert!(matches!(result, Err(error) if error == "Transcripción cancelada"));
     }
@@ -500,9 +571,9 @@ mod tests {
                     receiver,
                     Arc::new(AtomicBool::new(false)),
                     completed,
-                    |window, rate, transcript, total| {
+                    |window, rate| {
                         let input = resample::to_16khz(&window.samples, rate)?;
-                        append_output(worker.transcribe(&input)?, window, transcript, total)
+                        worker.transcribe(&input)
                     },
                 );
                 (worker, result)

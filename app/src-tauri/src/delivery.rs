@@ -24,7 +24,7 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::System::Threading::{GetCurrentThreadId,AttachThreadInput};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
+    VK_CONTROL, VK_MENU, VK_SHIFT, VK_V, VK_RETURN, VK_LWIN, VK_RWIN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextW,
@@ -781,6 +781,9 @@ impl Drop for TargetTracker {
 pub struct DeliveryStatus {
     pub(crate) sent: bool,
     pub(crate) verified: bool,
+    pub(crate) enter_sent: bool,
+    #[serde(skip)]
+    enter_revision: Option<u64>,
     pub(crate) reason: Option<String>,
     pub(crate) code: Option<String>,
 }
@@ -789,6 +792,8 @@ pub fn skipped() -> DeliveryStatus {
     DeliveryStatus {
         sent: false,
         verified: false,
+        enter_sent: false,
+        enter_revision: None,
         reason: None,
         code: None,
     }
@@ -824,6 +829,8 @@ fn manual(code: &str, reason: &str) -> DeliveryStatus {
     DeliveryStatus {
         sent: false,
         verified: false,
+        enter_sent: false,
+        enter_revision: None,
         reason: Some(reason.into()),
         code: Some(code.into()),
     }
@@ -1081,6 +1088,7 @@ pub fn deliver(
         key_event(VK_V, true),
         key_event(VK_CONTROL, true),
     ];
+    let enter_revision=crate::input_intent::revision();
     let sent = if native_edit(target) {
         let mut result = 0usize;
         let accepted = unsafe {
@@ -1125,11 +1133,69 @@ pub fn deliver(
         }
     }
     let warning = clipboard.restore().err();
-    if !verified{return DeliveryStatus{sent:true,verified:false,code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some("No se pudo confirmar el pegado. Comprueba el campo antes de volver a pegar; el dictado sigue disponible en Vozbit".into())};}
+    if !verified{return DeliveryStatus{sent:true,verified:false,enter_sent:false,enter_revision:None,code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some("No se pudo confirmar el pegado. Comprueba el campo antes de volver a pegar; el dictado sigue disponible en Vozbit".into())};}
     DeliveryStatus {
         sent: true,
         verified,
+        enter_sent: false,
+        enter_revision: Some(enter_revision),
         code: warning.as_ref().map(|_| "CLIPBOARD_RESTORE".into()),
         reason: warning,
     }
+}
+
+pub(crate) fn maybe_enter(tracker:Option<&TargetTracker>,target:Option<DeliveryTarget>,status:&mut DeliveryStatus,enabled:bool){
+    if !enabled||!status.sent||!status.verified||status.enter_sent{return;}
+    match enter_confirmed(tracker,target,status.enter_revision){
+        Ok(())=>status.enter_sent=true,
+        Err(())=>{status.code=Some("AUTO_ENTER_SKIPPED".into());status.reason=Some("El texto se pegó, pero no se pulsó Enter porque no se pudo confirmar el foco o había teclas pulsadas. Puedes enviarlo manualmente.".into());}
+    }
+}
+
+fn enter_confirmed(tracker:Option<&TargetTracker>,target:Option<DeliveryTarget>,revision:Option<u64>)->Result<(),()>{
+    if crate::transcription::cancelled(){return Err(());}
+    let revision=revision.filter(|value|*value==crate::input_intent::revision()).ok_or(())?;
+    let tracker=tracker.ok_or(())?;let target=target.ok_or(())?;
+    validate_window(target).map_err(|_|())?;
+    focus_native_after_paste(target)?;
+    if !enter_focus_matches(tracker,target){return Err(());}
+    // UIA may yield. Check the foreground once more immediately before input.
+    if !enter_input_allowed(target,revision){return Err(());}
+    press_enter_key()
+}
+
+fn press_enter_key()->Result<(),()>{
+    let events=[key_event(VK_RETURN,false),key_event(VK_RETURN,true)];
+    let sent=unsafe{SendInput(events.len() as u32,events.as_ptr(),std::mem::size_of::<INPUT>() as i32)};
+    if sent==events.len() as u32{Ok(())}else{Err(())}
+}
+
+fn enter_input_allowed(target:DeliveryTarget,revision:u64)->bool{
+    !crate::transcription::cancelled()
+        &&revision==crate::input_intent::revision()
+        &&unsafe{GetForegroundWindow()} as usize==target.hwnd
+        &&[VK_CONTROL,VK_MENU,VK_SHIFT,VK_LWIN,VK_RWIN,VK_RETURN].into_iter().all(|key|(unsafe{GetAsyncKeyState(key as i32)} as u16&0x8000)==0)
+}
+
+fn enter_focus_matches(tracker:&TargetTracker,target:DeliveryTarget)->bool{
+    let until=Instant::now()+Duration::from_millis(300);
+    loop{
+        if unsafe{GetForegroundWindow()} as usize!=target.hwnd{return false;}
+        let matched=matches!(tracker.verify(target),FocusVerification::Matched);
+        if matched{return unsafe{GetForegroundWindow()} as usize==target.hwnd;}
+        if Instant::now()>=until{return false;}std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn focus_native_after_paste(target:DeliveryTarget)->Result<(),()>{
+    if !native_edit(target){return Ok(());}
+    // Retain the caret AFTER the paste. Restoring the dictation's original
+    // selection here would insert the newline before the delivered text.
+    let(mut start,mut end,mut result)=(0u32,0u32,0usize);
+    if unsafe{SendMessageTimeoutW(target.focus as _,0x00B0,(&mut start as *mut u32) as usize,(&mut end as *mut u32) as isize,SMTO_ABORTIFHUNG,300,&mut result)}==0{return Err(());}
+    activate_native_window(target);focus_native_control(target);
+    if unsafe{GetForegroundWindow()} as usize!=target.hwnd{return Err(());}
+    if gui_thread_info().is_none_or(|info|info.hwndFocus as usize!=target.focus){return Err(());}
+    if unsafe{SendMessageTimeoutW(target.focus as _,0x00B1,start as usize,end as isize,SMTO_ABORTIFHUNG,300,&mut result)}==0{return Err(());}
+    Ok(())
 }

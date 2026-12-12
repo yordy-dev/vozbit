@@ -73,6 +73,7 @@ pub struct AppSettings {
     private_mode: bool,
     append_trailing_space: bool,
     transcription_to_clipboard: bool,
+    send_enter_after_paste: bool,
     text_correction: bool,
     format_numbers: bool,
     math_symbols: bool,
@@ -100,6 +101,7 @@ pub struct SettingsPatch {
     private_mode: Option<bool>,
     append_trailing_space: Option<bool>,
     transcription_to_clipboard: Option<bool>,
+    send_enter_after_paste: Option<bool>,
     text_correction: Option<bool>,
     format_numbers: Option<bool>,
     math_symbols: Option<bool>,
@@ -232,6 +234,7 @@ pub async fn settings_get(app: AppHandle) -> Result<AppSettings, String> {
             transcription_to_clipboard: read_setting(&app, "transcription_to_clipboard")?
                 .as_deref()
                 == Some("true"),
+            send_enter_after_paste: read_setting(&app, "send_enter_after_paste")?.as_deref() == Some("true"),
             text_correction: read_setting(&app, "text_correction")?.as_deref() != Some("false"),
             format_numbers: read_setting(&app, "format_numbers")?.as_deref() != Some("false"),
             math_symbols: read_setting(&app, "math_symbols")?.as_deref() != Some("false"),
@@ -364,6 +367,9 @@ pub async fn settings_patch(app: AppHandle, patch: SettingsPatch) -> Result<(), 
         }
         if let Some(enabled) = patch.transcription_to_clipboard {
             write_setting(&app, "transcription_to_clipboard", if enabled { "true" } else { "false" })?;
+        }
+        if let Some(enabled) = patch.send_enter_after_paste {
+            write_setting(&app, "send_enter_after_paste", if enabled { "true" } else { "false" })?;
         }
         if let Some(enabled) = patch.text_correction {
             write_setting(&app, "text_correction", if enabled { "true" } else { "false" })?;
@@ -1271,6 +1277,12 @@ fn save_observed_correction_in_connection(
 
 #[cfg(test)]
 mod learning_tests {
+    #[test]
+    fn automatic_enter_is_optional_and_accepts_only_boolean_settings(){
+        let empty:super::SettingsPatch=serde_json::from_str("{}").unwrap();assert_eq!(empty.send_enter_after_paste,None);
+        for enabled in [false,true]{let patch:super::SettingsPatch=serde_json::from_value(serde_json::json!({"send_enter_after_paste":enabled})).unwrap();assert_eq!(patch.send_enter_after_paste,Some(enabled));}
+        assert!(serde_json::from_value::<super::SettingsPatch>(serde_json::json!({"send_enter_after_paste":"true"})).is_err());
+    }
     use super::{
         apply_entries, clear_single_word_correction, is_vocabulary_prompt_term,
         read_learned_aliases, reviewable_correction, save_auto_learned_word_in_connection,

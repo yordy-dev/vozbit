@@ -537,7 +537,7 @@ pub async fn dictation_stop(
                     {
                         delivered_text.push(' ');
                     }
-                    let status = delivery::deliver(
+                    let mut status = delivery::deliver(
                         target_tracker.as_ref(),
                         delivery_target,
                         &delivered_text,
@@ -545,6 +545,11 @@ pub async fn dictation_stop(
                             .as_deref()
                             == Some("true"),
                     );
+                    delivery::maybe_enter(target_tracker.as_ref(),delivery_target,&mut status,
+                        storage::read_setting(&worker_app,"send_enter_after_paste")?.as_deref()==Some("true"));
+                    if status.code.as_deref()==Some("AUTO_ENTER_SKIPPED"){
+                        crate::notice::show(&worker_app,status.reason.as_deref().unwrap_or("Puedes enviar el texto manualmente"));
+                    }
                     // Windows and Chromium can accept the insertion before UI Automation
                     // confirms it. Let the observer verify the actual field contents instead
                     // of suppressing learning on a false-negative delivery acknowledgement.

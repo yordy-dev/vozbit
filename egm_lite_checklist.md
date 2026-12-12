@@ -22,3 +22,12 @@ Base: `d4ee851`. El usuario aprobó recordar el último campo elegido entre apli
 - [x] Entrega verificada, cancelación y recuperación cuando el destino desaparece, sin Enter automático.
 - [x] Cinco pruebas reales de escritorio aprobadas: 17 escenarios entre aplicaciones, ventanas y pestañas, con recarga y párrafos de 67.216 unidades UTF-16. Chrome 159, extensiones desactivadas y sin forzar accesibilidad.
 - [x] Compilar 0.6.2, comprobar CRC32 y los 32 archivos del instalador, documentar compatibilidad y abrir el ejecutable nuevo para probar. Pastilla y colores sin cambios.
+
+## Procesamiento y Enter opcional — implementación autorizada
+
+El usuario aprobó corregir la espera posterior al dictado y añadir un interruptor para pulsar Enter después de pegar. Mantener Parakeet, procesamiento local, destino nativo, pastilla y colores. Enter desactivado por defecto, únicamente tras pegado confirmado y con foco comprobado; no repetir ante resultado incierto.
+
+- [x] Medir la versión anterior con audio de prueba largo y separar reconocimiento de entrega.
+- [x] Reducir trabajo pendiente al terminar, conservar todas las muestras y comprobar calidad con el mismo modelo y decodificador.
+- [x] Persistir y mostrar «Enviar con Enter» en Texto y diccionario; comprobar encendido, apagado, cancelación, cambio de foco y posición posterior al pegado.
+- [ ] Verificar las pruebas relevantes, compilar 0.6.3, comprobar el instalador y dejar la app abierta con los ajustes existentes.

@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   private_mode: false,
   append_trailing_space: true,
   transcription_to_clipboard: false,
+  send_enter_after_paste: false,
   text_correction: true,
   format_numbers: true,
   math_symbols: true,

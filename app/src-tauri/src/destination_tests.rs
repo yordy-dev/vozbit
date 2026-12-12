@@ -3,6 +3,31 @@ use serde_json::{json,Value};
 use std::{path::PathBuf,process::{Child,Command,Stdio},time::{Duration,Instant}};
 struct Fixture { path:PathBuf, child:Child, sequence:u32 }
 #[test]
+#[ignore="Checks optional Enter against isolated local chats, never real messages"]
+fn optional_enter_sends_once_only_after_a_verified_paste_in_the_same_field(){
+    transcription::reset_cancel();let mut browser=Fixture::browser();let pid=browser.wait_json("ready.json")["pid"].as_u64().unwrap() as u32;let text="Texto completo: 2⁸, log₂(32) y girasoles. 🌻";
+    for enabled in [false,true]{for page in ["a","b"]{
+        browser.command(json!({"operation":"focus","page":page,"submit_on_enter":true}));let tracker=delivery::TargetTracker::start();std::thread::sleep(Duration::from_millis(200));let target=tracker.freeze();assert_eq!(delivery::process_id(target),Some(pid));
+        let mut status=delivery::deliver(Some(&tracker),target,text,false);assert!(status.sent&&status.verified);delivery::maybe_enter(Some(&tracker),target,&mut status,enabled);delivery::maybe_enter(Some(&tracker),target,&mut status,enabled);
+        assert_eq!(status.enter_sent,enabled,"{}",serde_json::to_string(&status).unwrap());let actual=browser.command(json!({"operation":"read"}));assert_eq!(actual[page]["submits"],if enabled{1}else{0});assert_eq!(actual[page]["enters"],if enabled{1}else{0});
+        if enabled{assert_eq!(actual[page]["submitted"],text);assert_eq!(actual[page]["value"],"");}else{assert_eq!(actual[page]["value"],text);}
+    }}
+    for guard in ["unverified","cancelled","focus_changed"]{
+        browser.command(json!({"operation":"focus","page":"b","submit_on_enter":true}));
+        browser.command(json!({"operation":"focus","page":"a","submit_on_enter":true}));let tracker=delivery::TargetTracker::start();std::thread::sleep(Duration::from_millis(200));let target=tracker.freeze();assert_eq!(delivery::process_id(target),Some(pid));
+        let mut status=delivery::deliver(Some(&tracker),target,text,false);assert!(status.sent&&status.verified);
+        match guard{"unverified"=>status.verified=false,"cancelled"=>transcription::cancel(),_=>{browser.command(json!({"operation":"focus","page":"b","submit_on_enter":true}));}}
+        delivery::maybe_enter(Some(&tracker),target,&mut status,true);transcription::reset_cancel();assert!(!status.enter_sent);let actual=browser.command(json!({"operation":"read"}));assert_eq!(actual["a"]["enters"],0);assert_eq!(actual["a"]["value"],text);assert_eq!(actual["b"]["enters"],0);
+    }
+    let mut skipped=delivery::skipped();delivery::maybe_enter(None,None,&mut skipped,true);assert!(!skipped.enter_sent);
+    {
+        let mut native=Fixture::native();let native_pid=native.wait_json("ready.json")["pid"].as_u64().unwrap() as u32;
+        native.command(json!({"operation":"focus","page":"a","value":"Antes: fin.","start":7}));let tracker=delivery::TargetTracker::start();std::thread::sleep(Duration::from_millis(200));native.command(json!({"operation":"navigate"}));let target=tracker.freeze();assert_eq!(delivery::process_id(target),Some(native_pid));
+        let mut status=delivery::deliver(Some(&tracker),target,"Mensaje",false);assert!(status.sent&&status.verified);delivery::maybe_enter(Some(&tracker),target,&mut status,true);assert!(status.enter_sent,"{}",serde_json::to_string(&status).unwrap());std::thread::sleep(Duration::from_millis(100));let actual=native.command(json!({"operation":"read"}));assert_eq!(actual["a"].as_str().unwrap().replace("\r\n","\n"),"Antes: Mensaje\nfin.");
+    }
+    std::fs::write(browser.path.join("enter-results.json"),"{\"on\":true,\"off\":true,\"single_enter\":true,\"unverified\":true,\"cancelled\":true,\"focus_changed\":true}").unwrap();
+}
+#[test]
 #[ignore="Verifies native UI Automation tab restoration with browser extensions disabled"]
 fn browser_fields_return_to_the_chosen_tab_without_an_extension(){
     transcription::reset_cancel();let mut browser=Fixture::browser();let pid=browser.wait_json("ready.json")["pid"].as_u64().unwrap() as u32;

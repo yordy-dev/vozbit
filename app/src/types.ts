@@ -56,7 +56,7 @@ export interface DictationResult {
   dropped_chunks: number;
   dictionary_changes: number;
   dictionary_warning: string | null;
-  delivery: { sent: boolean; reason: string | null; code: string | null };
+  delivery: { sent: boolean; verified?: boolean; enter_sent?: boolean; reason: string | null; code: string | null };
   post_release_ms: number;
   prefetched_segments: number;
   streaming_used: boolean;
@@ -133,6 +133,7 @@ export interface AppSettings {
   private_mode: boolean;
   append_trailing_space: boolean;
   transcription_to_clipboard: boolean;
+  send_enter_after_paste: boolean;
   text_correction: boolean;
   format_numbers: boolean;
   math_symbols: boolean;
