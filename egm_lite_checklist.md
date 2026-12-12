@@ -21,4 +21,4 @@ Base: `d4ee851`. El usuario aprobó recordar el último campo elegido entre apli
 - [x] Recuperar la pestaña mediante accesibilidad nativa; retirar el complemento, conector, registro temporal y opción de ajustes.
 - [x] Entrega verificada, cancelación y recuperación cuando el destino desaparece, sin Enter automático.
 - [x] Cinco pruebas reales de escritorio aprobadas: 17 escenarios entre aplicaciones, ventanas y pestañas, con recarga y párrafos de 67.216 unidades UTF-16. Chrome 159, extensiones desactivadas y sin forzar accesibilidad.
-- [ ] Compilar nueva versión, documentar compatibilidad comprobada y dejarla lista para probar. Pastilla y colores sin cambios.
+- [x] Compilar 0.6.2, comprobar CRC32 y los 32 archivos del instalador, documentar compatibilidad y abrir el ejecutable nuevo para probar. Pastilla y colores sin cambios.

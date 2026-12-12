@@ -29,4 +29,8 @@ La compatibilidad depende de que el editor exponga accesibilidad y acepte entrad
 
 ## Entrega
 
-Estado: ejecutable compilado; empaquetado y verificación del instalador en curso. No instalar automáticamente ni publicar artefactos incompletos.
+Ejecutable: `app/src-tauri/target/release/voicetext-local.exe`.
+
+Instalador: `app/src-tauri/target/release/bundle/nsis/Vozbit_0.6.2_x64-setup.exe`, 1.081.900.889 bytes. CRC32 NSIS `88ac9929` y los 32 archivos aprobados por 7-Zip. Payload Windows x64 comprobado; sin extensiones ni bases de datos personales. Huellas en `SHA256SUMS-v0.6.2.txt`.
+
+Se abrió el ejecutable de distribución 0.6.2 desde esa ruta, con ventana «Vozbit» y respuesta correcta. La app queda abierta con los ajustes existentes. El instalador no se ejecutó y la instalación anterior no se sustituyó.

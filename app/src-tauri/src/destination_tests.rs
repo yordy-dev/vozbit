@@ -65,7 +65,7 @@ fn modern_text_fields_restore_their_caret_after_another_window(){
 #[test]
 #[ignore="Opens disposable native windows to verify focus intent and background delivery"]
 fn native_destinations_keep_the_field_and_selection_between_windows(){
-    
+
     transcription::reset_cancel();let mut fixture=Fixture::native();let pid=fixture.wait_json("ready.json")["pid"].as_u64().unwrap() as u32;
     let cases=[("a",false),("b",true)];
     for (page,change) in cases {
