@@ -50,7 +50,7 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 2. **Activa el dictado.** Pulsa `Ctrl + Shift + Space` o el atajo que hayas configurado.
 3. **Habla con normalidad.** El indicador verde confirma que Vozbit está escuchando.
 4. **Finaliza el dictado.** Vuelve a usar el atajo; la onda naranja muestra el procesamiento local.
-5. **Recibe el texto.** Vozbit intenta entregarlo en el campo activo y conserva el resultado en Inicio si Windows no permite confirmar el destino.
+5. **Recibe el texto.** Vozbit recuerda el campo elegido al iniciar el dictado. Consultar otra aplicación conserva el destino; elegir otro campo lo cambia. Si Windows no permite confirmar el pegado, el dictado queda disponible para recuperarlo.
 
 ## Ventajas
 
@@ -69,7 +69,7 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 
 - Atajos globales configurables para transcribir, cancelar, reprocesar y agregar una palabra seleccionada.
 - Selección de micrófono desde Inicio, con un desplegable propio; idioma y motor en Ajustes.
-- Entrega al campo de texto activo mediante funciones locales de Windows.
+- Entrega al campo elegido mediante funciones locales de Windows, con recuperación de ventanas y pestañas compatibles, sin extensiones.
 - Indicador flotante para grabación, procesamiento, finalización y errores.
 - Reprocesamiento del último audio y copia automática opcional al portapapeles.
 - Tarjeta de recuperación contextual únicamente cuando Windows no puede entregar o confirmar el texto.

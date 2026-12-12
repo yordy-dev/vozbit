@@ -11,3 +11,14 @@ Base: `2bd55b58139cb87e6573ce08ca59f92ae4a8b9f2`. El usuario aprobó implementar
 Publicación autorizada posteriormente por el usuario: subir los cambios aprobados y publicar la actualización 0.6.1 con el instalador comprobado. La propuesta de destino entre pestañas se analiza por separado y todavía no se implementa.
 
 Registro: diagnóstico previo en `docs/55_INVESTIGACION_LATENCIA_VOZBIT.md`; se conserva la ruta antigua como recuperación ante errores. No se modifica la pastilla ni el diseño aprobado.
+
+## Destino automático — implementación autorizada
+
+Base: `d4ee851`. El usuario aprobó recordar el último campo elegido entre aplicaciones y pestañas, y rechazó utilizar una extensión. Implementación exclusivamente nativa de Windows. Sin agentes ni capturas adicionales.
+
+- [x] Pruebas de elección explícita, navegación pasiva, eventos tardíos y entrega única.
+- [x] Retener el campo y selección nativos; actualizar solo por interacción con otro editor.
+- [x] Recuperar la pestaña mediante accesibilidad nativa; retirar el complemento, conector, registro temporal y opción de ajustes.
+- [x] Entrega verificada, cancelación y recuperación cuando el destino desaparece, sin Enter automático.
+- [x] Cinco pruebas reales de escritorio aprobadas: 17 escenarios entre aplicaciones, ventanas y pestañas, con recarga y párrafos de 67.216 unidades UTF-16. Chrome 159, extensiones desactivadas y sin forzar accesibilidad.
+- [ ] Compilar nueva versión, documentar compatibilidad comprobada y dejarla lista para probar. Pastilla y colores sin cambios.

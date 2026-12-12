@@ -529,7 +529,7 @@ pub async fn dictation_stop(
                 }
                 let delivery_target = target_tracker
                     .as_ref()
-                    .and_then(delivery::TargetTracker::snapshot);
+                    .and_then(delivery::TargetTracker::freeze);
                 let delivery = if auto_insert {
                     let mut delivered_text = transcript.text.clone();
                     if storage::read_setting(&worker_app, "append_trailing_space")?.as_deref()

@@ -201,7 +201,7 @@ export function SettingsPanel(p: Props) {
         {p.settings.private_mode && <p className="vt-privacy-note">El modo privado está activo: el aprendizaje está pausado.</p>}
         <details className="vt-advanced"><summary>Más opciones de texto</summary>
         <h2 className="vt-settings-group-label">ENTREGA</h2><div className="surface settings-card">
-          <Row title="Entrega del texto" hint="Con el cursor en otro campo, Windows acepta el envío; comprueba el resultado en el editor."><select data-tour="delivery" disabled={busy} aria-label="Entrega del texto" value={p.settings.auto_insert ? "direct" : "manual"} onChange={event => patch({ auto_insert: event.target.value === "direct" })}><option value="direct">Escribir en el campo activo</option><option value="manual">Revisar en Inicio y copiar</option></select></Row>
+          <Row title="Entrega del texto" hint="Conserva el campo elegido al navegar y cambia de destino cuando eliges otro campo para escribir."><select data-tour="delivery" disabled={busy} aria-label="Entrega del texto" value={p.settings.auto_insert ? "direct" : "manual"} onChange={event => patch({ auto_insert: event.target.value === "direct" })}><option value="direct">Escribir en el campo elegido</option><option value="manual">Revisar en Inicio y copiar</option></select></Row>
           <Row title="Puntuación y mayúsculas" hint="Corrige órdenes explícitas, espacios y mayúsculas; no reescribe frases.">{toggle("text_correction", "Puntuación y mayúsculas")}</Row>
           <Row title="Números en cifras">{toggle("format_numbers", "Números en cifras")}</Row>
           <Row title="Operadores matemáticos">{toggle("math_symbols", "Operadores matemáticos")}</Row>

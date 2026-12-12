@@ -1,10 +1,13 @@
 mod audio;
+mod destination_core;
+#[cfg(test)] mod destination_tests;
 mod clipboard_paste;
 mod delivery;
 mod diagnostics;
 mod dictation;
 mod formatting;
 mod learning;
+mod input_intent;
 mod notice;
 mod parakeet;
 mod parakeet_core;

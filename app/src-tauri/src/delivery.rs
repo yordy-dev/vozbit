@@ -13,23 +13,27 @@ use windows::Win32::System::Ole::{
     SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationTextEditPattern, IUIAutomationValuePattern, UIA_TextEditPatternId,
     UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
     UIA_CONTROLTYPE_ID,
+    TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End,
+    IUIAutomationSelectionItemPattern, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
+    UIA_ControlTypePropertyId, TreeScope_Descendants,
 };
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::System::Threading::{GetCurrentThreadId,AttachThreadInput};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    GetAsyncKeyState, SendInput, SetFocus, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
     VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, SendMessageTimeoutW, SetForegroundWindow,
-    ShowWindow, GUITHREADINFO, SMTO_ABORTIFHUNG, SW_RESTORE, WM_GETTEXT, WM_GETTEXTLENGTH,
+    ShowWindow, PeekMessageW, MSG, PM_NOREMOVE, GUITHREADINFO, SMTO_ABORTIFHUNG, SW_RESTORE, WM_GETTEXT, WM_GETTEXTLENGTH,
     WM_PASTE,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct DeliveryTarget {
     hwnd: usize,
     pid: u32,
@@ -39,7 +43,7 @@ pub struct DeliveryTarget {
     text_element: Option<u64>,
 }
 pub fn process_id(target: Option<DeliveryTarget>) -> Option<u32> {
-    target.map(|t| t.pid)
+    target.map(|t|t.pid)
 }
 pub fn window_center(target: DeliveryTarget) -> Option<(i32, i32)> {
     let mut rect: RECT = unsafe { std::mem::zeroed() };
@@ -87,6 +91,151 @@ struct TextFocusProbe {
     _com: ComApartment,
 }
 
+struct NativeAnchor {
+    target: DeliveryTarget,
+    element: IUIAutomationElement,
+    range: Option<IUIAutomationTextRange>,
+    edit_selection: Option<(u32,u32)>,
+    logical_selection: Option<LogicalSelection>,
+    tab: Option<TabAnchor>,
+}
+
+#[derive(Clone)]
+struct TabAnchor { element:IUIAutomationElement }
+impl TabAnchor {
+    fn supports_window(target:DeliveryTarget)->bool{
+        let mut class=[0u16;64];let length=unsafe{GetClassNameW(target.hwnd as _,class.as_mut_ptr(),64)};
+        String::from_utf16_lossy(&class[..length.max(0) as usize]).starts_with("Chrome_WidgetWin_")
+    }
+    fn capture(automation:&IUIAutomation,target:DeliveryTarget)->Option<Self>{
+        if !Self::supports_window(target){return None;}
+        unsafe{
+            let window=automation.ElementFromHandle(windows::Win32::Foundation::HWND(target.hwnd as _)).ok()?;
+            let condition=automation.CreatePropertyCondition(UIA_ControlTypePropertyId,&windows::Win32::System::Variant::VARIANT::from(UIA_TabItemControlTypeId.0)).ok()?;
+            let tabs=window.FindAll(TreeScope_Descendants,&condition).ok()?;
+            for index in 0..tabs.Length().ok()?.min(500){
+                let tab=tabs.GetElement(index).ok()?;
+                if Self::selected(&tab)&&Self::outside_document(automation,&tab){return Some(Self{element:tab});}
+            }
+        }
+        None
+    }
+    fn outside_document(automation:&IUIAutomation,tab:&IUIAutomationElement)->bool{
+        (||unsafe{
+            let walker=automation.ControlViewWalker().ok()?;let mut parent=tab.clone();
+            for _ in 0..16{parent=match walker.GetParentElement(&parent){Ok(value)=>value,Err(_)=>return Some(true)};if parent.CurrentControlType().ok()?==UIA_DocumentControlTypeId{return Some(false);}}
+            Some(false)
+        })()==Some(true)
+    }
+    fn selected(element:&IUIAutomationElement)->bool{
+        unsafe{element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|pattern|pattern.CurrentIsSelected())}.is_ok_and(|value|value.as_bool())
+    }
+    fn restore(&self)->bool{
+        if Self::selected(&self.element){return true;}
+        if unsafe{self.element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|pattern|pattern.Select())}.is_err(){return false;}
+        let until=Instant::now()+Duration::from_millis(500);
+        while Instant::now()<until{if Self::selected(&self.element){std::thread::sleep(Duration::from_millis(60));return true;}std::thread::sleep(Duration::from_millis(20));}
+        false
+    }
+}
+
+struct LogicalSelection { whole:String, prefix:String, through:String }
+impl LogicalSelection {
+    fn capture(element:&IUIAutomationElement,range:&IUIAutomationTextRange)->Option<Self>{
+        unsafe{
+            let document=element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?.DocumentRange().ok()?;
+            let whole=document.GetText(200001).ok()?.to_string();if whole.encode_utf16().count()>200000{return None;}
+            let prefix=Self::text_until(&document,range,TextPatternRangeEndpoint_Start)?;
+            let through=Self::text_until(&document,range,TextPatternRangeEndpoint_End)?;
+            Some(Self{whole,prefix,through})
+        }
+    }
+    fn text_until(document:&IUIAutomationTextRange,range:&IUIAutomationTextRange,endpoint:windows::Win32::UI::Accessibility::TextPatternRangeEndpoint)->Option<String>{
+        unsafe{let prefix=document.Clone().ok()?;prefix.MoveEndpointByRange(TextPatternRangeEndpoint_End,range,endpoint).ok()?;Some(prefix.GetText(200001).ok()?.to_string())}
+    }
+    fn prefix_range(document:&IUIAutomationTextRange,text:&str)->Option<IUIAutomationTextRange>{
+        unsafe{
+            if text.is_empty(){let start=document.Clone().ok()?;start.MoveEndpointByRange(TextPatternRangeEndpoint_End,document,TextPatternRangeEndpoint_Start).ok()?;return Some(start);}
+            let prefix=document.FindText(&windows::core::BSTR::from(text),false,false).ok()?;
+            (prefix.CompareEndpoints(TextPatternRangeEndpoint_Start,document,TextPatternRangeEndpoint_Start).ok()?==0).then_some(prefix)
+        }
+    }
+    fn resolve(&self,element:&IUIAutomationElement)->Option<IUIAutomationTextRange>{
+        unsafe{
+            let document=element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?.DocumentRange().ok()?;
+            if document.GetText(200001).ok()?.to_string()!=self.whole{return None;}
+            let start=Self::prefix_range(&document,&self.prefix)?;let end=Self::prefix_range(&document,&self.through)?;
+            let selected=document.Clone().ok()?;selected.MoveEndpointByRange(TextPatternRangeEndpoint_Start,&start,TextPatternRangeEndpoint_End).ok()?;selected.MoveEndpointByRange(TextPatternRangeEndpoint_End,&end,TextPatternRangeEndpoint_End).ok()?;Some(selected)
+        }
+    }
+}
+
+struct AttachedInput { current:u32, attached:Vec<u32> }
+impl AttachedInput {
+    fn for_target(target:DeliveryTarget)->Self {
+        unsafe {
+            let mut message:MSG=std::mem::zeroed();PeekMessageW(&mut message,std::ptr::null_mut(),0,0,PM_NOREMOVE);
+            let current=GetCurrentThreadId();let mut attached=Vec::new();
+            let threads=[GetWindowThreadProcessId(GetForegroundWindow(),std::ptr::null_mut()),GetWindowThreadProcessId(target.focus as _,std::ptr::null_mut())];
+            for thread in threads {
+                if thread!=0&&thread!=current&&!attached.contains(&thread)&&AttachThreadInput(current,thread,1)!=0{attached.push(thread);}
+            }
+            Self{current,attached}
+        }
+    }
+}
+impl Drop for AttachedInput {fn drop(&mut self){for thread in self.attached.iter().rev(){unsafe{AttachThreadInput(self.current,*thread,0);}}}}
+fn activate_native_window(target:DeliveryTarget){
+    let _attached=AttachedInput::for_target(target);
+    unsafe{SetForegroundWindow(target.hwnd as _);}
+}
+fn focus_native_control(target:DeliveryTarget){
+    if unsafe{GetForegroundWindow()} as usize!=target.hwnd{return;}
+    let _attached=AttachedInput::for_target(target);
+    unsafe{SetFocus(target.focus as _);}
+}
+
+impl NativeAnchor {
+    fn restore(&self, focus: bool) -> bool {
+        if focus&&self.tab.is_none()&&TabAnchor::supports_window(self.target)&&title_hash(self.target.hwnd)!=self.target.title_hash{return false;}
+        if focus&&self.tab.as_ref().is_some_and(|tab|!tab.restore()){return false;}
+        if !writable_element(&self.element) {return false;}
+        if let Some((start,end)) = self.edit_selection {
+            if validate_window(self.target).is_err() { return false; }
+            let mut result = 0;
+            return unsafe { SendMessageTimeoutW(self.target.focus as _, 0x00B1, start as usize, end as isize, SMTO_ABORTIFHUNG, 700, &mut result) } != 0;
+        }
+        if !focus || unsafe { self.element.SetFocus() }.is_err() { return false; }
+        focus_native_control(self.target);
+        let restored=match self.logical_selection.as_ref(){Some(location)=>location.resolve(&self.element),None=>self.range.clone()};
+        let Some(range)=restored else{return false;};
+        if unsafe{range.Select()}.is_err(){return false;}
+        self.wait_for_selection(&range)&&self.tab.as_ref().is_none_or(|tab|TabAnchor::selected(&tab.element))
+    }
+    fn wait_for_selection(&self,range:&IUIAutomationTextRange)->bool{
+        let until=Instant::now()+Duration::from_millis(500);let mut stable=0;
+        while Instant::now()<until{
+            if self.selection_matches(range){stable+=1;if stable>=3{return true;}}else{stable=0;}
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+    fn selection_matches(&self,range:&IUIAutomationTextRange)->bool{
+        let selected=(||unsafe{
+            let pattern=self.element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+            let current=pattern.GetSelection().ok()?.GetElement(0).ok()?;
+            if let Some(expected)=self.logical_selection.as_ref(){
+                let document=pattern.DocumentRange().ok()?;
+                let prefix=LogicalSelection::text_until(&document,&current,TextPatternRangeEndpoint_Start)?;
+                let through=LogicalSelection::text_until(&document,&current,TextPatternRangeEndpoint_End)?;
+                return Some(prefix==expected.prefix&&through==expected.through);
+            }
+            Some(current.CompareEndpoints(TextPatternRangeEndpoint_Start,range,TextPatternRangeEndpoint_Start).ok()?==0
+                &&current.CompareEndpoints(TextPatternRangeEndpoint_End,range,TextPatternRangeEndpoint_End).ok()?==0)
+        })();selected==Some(true)
+    }
+}
+
 impl TextFocusProbe {
     fn new() -> Option<Self> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()? };
@@ -109,6 +258,56 @@ impl TextFocusProbe {
         {
             return None;
         }
+        if !writable_element(&element){return None;}
+        element_id(&element, pid)
+    }
+
+    fn anchor(&self,capture_tab:bool) -> Option<NativeAnchor> {
+        let target = capture_text_target(Some(self))?;
+        let element = unsafe { self.automation.GetFocusedElement().ok()? };
+        if element_id(&element,target.pid) != target.text_element { return None; }
+        let range = unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()
+            .and_then(|pattern| pattern.GetSelection().ok()).and_then(|ranges| ranges.GetElement(0).ok()).and_then(|range| range.Clone().ok()) };
+        let edit_selection = if native_edit(target) {
+            let (mut start,mut end,mut result) = (0u32,0u32,0usize);
+            let read = unsafe { SendMessageTimeoutW(target.focus as _,0x00B0, (&mut start as *mut u32) as usize, (&mut end as *mut u32) as isize,SMTO_ABORTIFHUNG,500,&mut result) };
+            if read == 0 { return None; }
+            Some((start,end))
+        } else { None };
+        if range.is_none() && edit_selection.is_none() { return None; }
+        let logical_selection=if edit_selection.is_none(){range.as_ref().and_then(|r|LogicalSelection::capture(&element,r))}else{None};
+        let tab=if capture_tab{TabAnchor::capture(&self.automation,target)}else{None};
+        Some(NativeAnchor {target,element,range,edit_selection,logical_selection,tab})
+    }
+
+    fn chosen_by(&self, intent: crate::input_intent::Intent) -> Option<NativeAnchor> {
+        let anchor = self.anchor(true)?;
+        if let crate::input_intent::Action::Pointer(x,y) = intent.action {
+            let mut element = unsafe { self.automation.ElementFromPoint(windows::Win32::Foundation::POINT{x,y}).ok()? };
+            let walker = unsafe { self.automation.ControlViewWalker().ok()? };
+            let mut matched = false;
+            for _ in 0..12 {
+                if element_id(&element,anchor.target.pid) == anchor.target.text_element { matched = true; break; }
+                element = unsafe { walker.GetParentElement(&element).ok()? };
+            }
+            if !matched { return None; }
+        }
+        Some(anchor)
+    }
+
+}
+
+fn writable_element(element:&IUIAutomationElement)->bool{
+    if unsafe{element.CurrentIsPassword()}.map_or(true,|v|v.as_bool())||!unsafe{element.CurrentIsEnabled()}.is_ok_and(|v|v.as_bool()){return false;}
+    if let Ok(pattern)=unsafe{element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)}{return unsafe{pattern.CurrentIsReadOnly()}.is_ok_and(|v|!v.as_bool());}
+    match unsafe{element.CurrentControlType()}.ok(){
+        Some(control) if control==UIA_EditControlTypeId=>unsafe{element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)}.is_ok(),
+        Some(control) if control==UIA_DocumentControlTypeId=>unsafe{element.GetCurrentPatternAs::<IUIAutomationTextEditPattern>(UIA_TextEditPatternId)}.is_ok(),
+        _=>false,
+    }
+}
+
+fn element_id(element: &IUIAutomationElement, pid: u32) -> Option<u64> {
         let array = unsafe { element.GetRuntimeId().ok()? };
         let result = (|| {
             let first = unsafe { SafeArrayGetLBound(array, 1).ok()? };
@@ -127,15 +326,9 @@ impl TextFocusProbe {
         })();
         let _ = unsafe { SafeArrayDestroy(array) };
         result
-    }
+}
 
-    fn contains(&self, pid: u32, text: &str) -> Option<bool> {
-        let element = unsafe { self.automation.GetFocusedElement().ok()? };
-        if unsafe { element.CurrentProcessId().ok()? } != pid as i32
-            || unsafe { element.CurrentIsPassword().ok()?.as_bool() }
-        {
-            return None;
-        }
+fn element_contains(element: &IUIAutomationElement, text: &str) -> Option<bool> {
         let expected = text.replace("\r\n", "\n").replace('\r', "\n");
         let value = unsafe {
             element
@@ -164,8 +357,9 @@ impl TextFocusProbe {
                 .map(|v| v.to_string())
         };
         document.as_deref().or(value.as_deref()).map(matches)
-    }
+}
 
+impl TextFocusProbe {
     fn focused_password(&self, pid: u32) -> bool {
         let Ok(element) = (unsafe { self.automation.GetFocusedElement() }) else {
             return false;
@@ -369,11 +563,13 @@ pub struct TargetTracker {
 
 enum TrackerCommand {
     Contains {
-        pid: u32,
+        target: DeliveryTarget,
         text: String,
         reply: mpsc::SyncSender<Option<bool>>,
     },
-    Snapshot(mpsc::SyncSender<Option<DeliveryTarget>>),
+    #[cfg(test)] Snapshot(mpsc::SyncSender<Option<DeliveryTarget>>),
+    Freeze(mpsc::SyncSender<Option<DeliveryTarget>>),
+    Restore { target: DeliveryTarget, focus: bool, reply: mpsc::SyncSender<bool> },
     Verify {
         pid: u32,
         expected: Option<u64>,
@@ -388,6 +584,69 @@ enum FocusVerification {
     Unavailable,
 }
 
+struct TrackingSession {
+    // All retained COM objects must be released before the apartment.
+    monitor: Option<crate::input_intent::Monitor>,
+    anchor: Option<NativeAnchor>,
+    probe: Option<TextFocusProbe>,
+    choice: crate::destination_core::Destination<DeliveryTarget>,
+    keyboard_intent: Option<crate::input_intent::Intent>,
+    refreshed: Instant,
+}
+impl TrackingSession {
+    fn new() -> Self {
+        let monitor = crate::input_intent::Monitor::start().ok();
+        let started = crate::input_intent::now_ms();
+        let probe = TextFocusProbe::new();
+        let anchor = probe.as_ref().and_then(|probe|probe.anchor(true));
+        let mut choice = crate::destination_core::Destination::default();
+        if monitor.is_some() { if let Some(anchor) = anchor.as_ref() { choice.choose(anchor.target,started); } }
+        Self {probe,anchor,choice,monitor,keyboard_intent:None,refreshed:Instant::now()}
+    }
+    fn tick(&mut self) {
+        if self.choice.frozen() { return; }
+        let intents: Vec<_> = self.monitor.as_ref().map(|m| m.receiver.try_iter().collect()).unwrap_or_default();
+        for intent in intents {
+            if matches!(intent.action,crate::input_intent::Action::Keyboard){self.keyboard_intent=Some(intent);}
+            else{self.keyboard_intent=None;self.apply_intent(intent);}
+        }
+        self.settle_keyboard();
+        if self.refreshed.elapsed() >= Duration::from_millis(100) {
+            if let Some(mut anchor) = self.probe.as_ref().and_then(|probe|probe.anchor(false)) {
+                if self.choice.current().is_some_and(|target| target.text_element == anchor.target.text_element && target.pid == anchor.target.pid) { anchor.tab=self.anchor.as_ref().and_then(|old|old.tab.clone());self.anchor = Some(anchor); }
+            }
+            self.refreshed = Instant::now();
+        }
+    }
+    fn apply_intent(&mut self,intent:crate::input_intent::Intent){
+        if let Some(anchor)=self.probe.as_ref().and_then(|probe|probe.chosen_by(intent)){
+            if self.choice.choose(anchor.target,intent.at){self.anchor=Some(anchor);}
+        }
+    }
+    fn settle_keyboard(&mut self){
+        let Some(intent)=self.keyboard_intent else{return;};
+        // The low-level key-up hook runs before the destination app necessarily
+        // handles Tab. Let its UI Automation focus catch up before choosing.
+        let age=crate::input_intent::now_ms().saturating_sub(intent.at);if age<60{return;}
+        if let Some(anchor)=self.probe.as_ref().and_then(|probe|probe.chosen_by(intent)){
+            let changed=self.choice.current().is_none_or(|old|old.text_element!=anchor.target.text_element);
+            if changed||age>=300{if self.choice.choose(anchor.target,intent.at){self.anchor=Some(anchor);}self.keyboard_intent=None;}
+        }
+        if age>=300{self.keyboard_intent=None;}
+    }
+    fn freeze(&mut self)->Option<DeliveryTarget>{
+        self.tick();let until=Instant::now()+Duration::from_millis(320);
+        while self.keyboard_intent.is_some()&&Instant::now()<until{std::thread::sleep(Duration::from_millis(15));self.tick();}
+        self.choice.freeze()
+    }
+    fn restore(&self,target: DeliveryTarget,focus:bool) -> bool {
+        self.anchor.as_ref().filter(|a| a.target.pid == target.pid && a.target.text_element == target.text_element && a.target.focus == target.focus).is_some_and(|a| a.restore(focus))
+    }
+    fn contains(&self,target:DeliveryTarget,text:&str) -> Option<bool> {
+        self.anchor.as_ref().filter(|a| a.target.pid == target.pid && a.target.text_element == target.text_element).and_then(|a| element_contains(&a.element,text))
+    }
+}
+
 impl TargetTracker {
     pub fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -398,26 +657,29 @@ impl TargetTracker {
         let worker = std::thread::Builder::new()
             .name("voicetext-text-focus".into())
             .spawn(move || {
-                let probe = TextFocusProbe::new();
+                let mut session = TrackingSession::new();
                 while !worker_stop.load(Ordering::Acquire) {
-                    if let Some(target) = capture_text_target(probe.as_ref()) {
-                        if let Ok(mut slot) = worker_latest.lock() {
-                            *slot = Some(target);
+                    session.tick();
+                    if let Ok(mut slot) = worker_latest.lock() { *slot = session.choice.current(); }
+                    match requests.recv_timeout(Duration::from_millis(25)) {
+                        Ok(TrackerCommand::Contains { target, text, reply }) => {
+                            let _ = reply.send(session.contains(target, &text));
                         }
-                    }
-                    match requests.recv_timeout(Duration::from_millis(90)) {
-                        Ok(TrackerCommand::Contains { pid, text, reply }) => {
-                            let _ = reply.send(probe.as_ref().and_then(|p| p.contains(pid, &text)));
+                        #[cfg(test)] Ok(TrackerCommand::Snapshot(reply)) => {
+                            let _ = reply.send(session.choice.current());
                         }
-                        Ok(TrackerCommand::Snapshot(reply)) => {
-                            let _ = reply.send(worker_latest.lock().ok().and_then(|slot| *slot));
+                        Ok(TrackerCommand::Freeze(reply)) => {
+                            let _ = reply.send(session.freeze());
+                        }
+                        Ok(TrackerCommand::Restore {target,focus,reply}) => {
+                            let _ = reply.send(session.restore(target,focus));
                         }
                         Ok(TrackerCommand::Verify {
                             pid,
                             expected,
                             reply,
                         }) => {
-                            let result = match probe.as_ref() {
+                            let result = match session.probe.as_ref() {
                                 None => FocusVerification::Unavailable,
                                 Some(probe) if probe.focused_password(pid) => {
                                     FocusVerification::Password
@@ -451,7 +713,7 @@ impl TargetTracker {
         self.latest.lock().ok().and_then(|slot| *slot)
     }
 
-    pub fn snapshot(&self) -> Option<DeliveryTarget> {
+    #[cfg(test)] pub fn snapshot(&self) -> Option<DeliveryTarget> {
         let (reply, result) = mpsc::sync_channel(1);
         if self.commands.send(TrackerCommand::Snapshot(reply)).is_ok() {
             if let Ok(target) = result.recv_timeout(Duration::from_secs(2)) {
@@ -461,11 +723,22 @@ impl TargetTracker {
         self.latest()
     }
 
+    pub fn freeze(&self) -> Option<DeliveryTarget> {
+        let (reply,result) = mpsc::sync_channel(1);
+        self.commands.send(TrackerCommand::Freeze(reply)).ok()?;
+        result.recv_timeout(Duration::from_secs(2)).ok().flatten()
+    }
+
+    fn restore(&self,target:DeliveryTarget,focus:bool) -> bool {
+        let (reply,result) = mpsc::sync_channel(1);
+        self.commands.send(TrackerCommand::Restore {target,focus,reply}).is_ok() && result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+
     fn contains(&self, target: DeliveryTarget, text: &str) -> Option<bool> {
         let (reply, result) = mpsc::sync_channel(1);
         self.commands
             .send(TrackerCommand::Contains {
-                pid: target.pid,
+                target,
                 text: text.replace("\r\n", "\n"),
                 reply,
             })
@@ -644,6 +917,14 @@ fn restore_target(
     tracker: &TargetTracker,
 ) -> Result<(), (&'static str, &'static str)> {
     validate_window(target)?;
+    if native_edit(target) {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(target.focus as _, &mut pid); }
+        if pid != target.pid || !tracker.restore(target,false) {
+            return Err(("TARGET_UNAVAILABLE", "No se pudo recuperar el campo elegido; el dictado sigue disponible en Vozbit"));
+        }
+        return Ok(());
+    }
     if unsafe { GetForegroundWindow() } as usize != target.hwnd {
         // Keyboard input only reaches the foreground window. Windows can deny activation;
         // in that case, leave the transcript available for manual copy.
@@ -653,7 +934,8 @@ fn restore_target(
         if unsafe { IsIconic(target.hwnd as _) } != 0 {
             unsafe { ShowWindow(target.hwnd as _, SW_RESTORE) };
         }
-        unsafe { SetForegroundWindow(target.hwnd as _) };
+        activate_native_window(target);
+        let _ = tracker.restore(target,true);
         let deadline = Instant::now() + Duration::from_millis(650);
         while unsafe { GetForegroundWindow() } as usize != target.hwnd && Instant::now() < deadline
         {
@@ -667,6 +949,9 @@ fn restore_target(
         ));
     }
     validate_window(target)?;
+    if !tracker.restore(target,true) {
+        return Err(("TARGET_UNAVAILABLE", "El campo elegido ya no está disponible; el dictado se conserva en Vozbit"));
+    }
     let focus_info = gui_thread_info();
     let current_focus = focus_info
         .as_ref()
@@ -732,6 +1017,7 @@ pub fn deliver(
             "El texto es demasiado largo para el envío directo; cópialo manualmente",
         );
     }
+    if crate::transcription::cancelled() { return manual("CANCELLED","Dictado cancelado"); }
     for _ in 0..40 {
         if ![VK_CONTROL, VK_MENU, VK_SHIFT]
             .into_iter()
@@ -750,7 +1036,7 @@ pub fn deliver(
     if let Err((code, reason)) = restore_target(target, tracker) {
         return manual(code, reason);
     }
-    if [VK_CONTROL, VK_MENU, VK_SHIFT]
+    if !native_edit(target) && [VK_CONTROL, VK_MENU, VK_SHIFT]
         .into_iter()
         .any(|key| (unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000) != 0)
     {
@@ -780,7 +1066,7 @@ pub fn deliver(
             "Cambió el portapapeles antes de pegar; el texto sigue disponible en Vozbit",
         );
     }
-    if [VK_CONTROL, VK_MENU, VK_SHIFT]
+    if !native_edit(target) && [VK_CONTROL, VK_MENU, VK_SHIFT]
         .into_iter()
         .any(|key| (unsafe { GetAsyncKeyState(key as i32) } as u16 & 0x8000) != 0)
     {
@@ -839,6 +1125,7 @@ pub fn deliver(
         }
     }
     let warning = clipboard.restore().err();
+    if !verified{return DeliveryStatus{sent:true,verified:false,code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some("No se pudo confirmar el pegado. Comprueba el campo antes de volver a pegar; el dictado sigue disponible en Vozbit".into())};}
     DeliveryStatus {
         sent: true,
         verified,
