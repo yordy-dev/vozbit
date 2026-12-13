@@ -50,7 +50,7 @@ $timer.add_Tick({
   $timer.Stop()
   $result=@{}
   switch($request.operation){
-   'focus' {$control=if($request.page-eq'b'){$b}else{$a};if($null-ne$request.value){$control.Text=$request.value};Click-Control $form $control;$control.SelectionStart=if($null-ne$request.start){[int]$request.start}else{$control.TextLength};$control.SelectionLength=0;$script:changesA=0;$script:changesB=0;$result=@{focused=$control.Focused;start=$control.SelectionStart;length=$control.SelectionLength}}
+   'focus' {$control=if($request.page-eq'b'){$b}else{$a};$control.Multiline=-not[bool]$request.password;$control.UseSystemPasswordChar=[bool]$request.password;if($null-ne$request.value){$control.Text=$request.value};Click-Control $form $control;$control.SelectionStart=if($null-ne$request.start){[int]$request.start}else{$control.TextLength};$control.SelectionLength=0;$script:changesA=0;$script:changesB=0;$result=@{focused=$control.Focused;start=$control.SelectionStart;length=$control.SelectionLength}}
    'navigate' {Click-Control $reader $readonly;$result=@{reader=$true}}
    'tab' {[DestinationFixtureInput]::keybd_event(9,0,0,[UIntPtr]::Zero);[DestinationFixtureInput]::keybd_event(9,0,2,[UIntPtr]::Zero);[Windows.Forms.Application]::DoEvents();$result=@{b=$b.Focused}}
    'read' {$result=@{a=$a.Text;b=$b.Text;readonly=$readonly.Text;changesA=$script:changesA;changesB=$script:changesB;readerActive=([DestinationFixtureInput]::GetForegroundWindow()-eq$reader.Handle);aStart=$a.SelectionStart;aLength=$a.SelectionLength;bStart=$b.SelectionStart;bLength=$b.SelectionLength}}

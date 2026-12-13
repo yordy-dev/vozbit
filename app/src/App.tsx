@@ -430,7 +430,7 @@ export default function App() {
               <div><span className="vt-mic-caption">Micrófono</span><MicrophonePicker label="Micrófono desde Inicio" devices={devices} value={settings.preferred_device_id} disabled={!inDesktop || dictationState !== "idle"} onChange={value => patchAppSettings({preferred_device_id:value})}/></div>
             </div>
             <button className="vt-dictionary-link" type="button" onClick={() => setView("dictionary")}><Icon name="book" size={17}/><span>Diccionario</span><Icon name="arrow-right" size={16}/></button>
-            {dictationResult && (!dictationResult.delivery.sent || copyStatus.startsWith("Recuperado") || copyStatus.includes("no se guardó") || copyStatus.includes("No se pudo")) && <section className="surface vt-recovery-card" aria-label="Texto recuperable">
+            {dictationResult && (!dictationResult.delivery.verified || copyStatus.startsWith("Recuperado") || copyStatus.includes("no se guardó") || copyStatus.includes("No se pudo")) && <section className="surface vt-recovery-card" aria-label="Texto recuperable">
               <div><strong>Texto recuperable</strong><p>{dictationResult.delivery.reason ?? "Conservamos el dictado para que no pierdas el contenido."}</p></div>
               <p className="vt-recovery-text">{dictationResult.transcript.text}</p>
               <button className="vt-copy-button" type="button" onClick={() => void copyResult()}><Icon name="copy" size={15}/>Copiar texto</button>

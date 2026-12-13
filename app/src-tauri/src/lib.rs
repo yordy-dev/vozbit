@@ -91,13 +91,13 @@ fn show_main(app: &tauri::AppHandle, destination: Option<&str>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    notice::set_process_identity();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_main(app, None);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -106,7 +106,9 @@ pub fn run() {
         .manage(dictation::LastAudioState::default())
         .manage(dictation::LastResultState::default())
         .manage(shortcut::ShortcutStatusState::default())
+        .manage(delivery::TargetTracker::start())
         .setup(|app| {
+            if let Err(error)=notice::initialize(app.handle()){eprintln!("No se pudo registrar la identidad de notificaciones: {error}");}
             let _ = transcription::cleanup_stale_files(app.handle());
             if let Err(error) = storage::database_quick_check(app.handle()) {
                 notice::show(

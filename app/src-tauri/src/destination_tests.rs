@@ -2,6 +2,57 @@ use crate::{input_intent, delivery, transcription};
 use serde_json::{json,Value};
 use std::{path::PathBuf,process::{Child,Command,Stdio},time::{Duration,Instant}};
 struct Fixture { path:PathBuf, child:Child, sequence:u32 }
+
+#[test]
+#[ignore="Verifies a password choice cannot redirect the dictation to the preceding chat"]
+fn a_protected_field_never_falls_back_to_the_previous_chat(){
+    transcription::reset_cancel();let mut fixture=Fixture::native();
+    fixture.command(json!({"operation":"focus","page":"a","value":"Conversación anterior"}));
+    let service=delivery::TargetTracker::start();let session=service.begin();assert!(session.freeze().is_some());
+    fixture.command(json!({"operation":"focus","page":"b","value":"prueba privada","password":true}));
+    let target=session.freeze();assert!(target.is_none());
+    let result=delivery::deliver(Some(&session),target,"No enviar a ningún campo",false);assert!(!result.sent);
+    let actual=fixture.command(json!({"operation":"read"}));assert_eq!(actual["a"],"Conversación anterior");assert_eq!(actual["b"],"prueba privada");
+}
+
+#[test]
+#[ignore="Uses owned local editors to reproduce choosing ChatGPT after visiting another app"]
+fn retained_service_follows_the_last_click_before_and_after_processing(){
+    transcription::reset_cancel();let mut native=Fixture::native();
+    let native_pid=native.wait_json("ready.json")["pid"].as_u64().unwrap() as u32;
+    native.command(json!({"operation":"focus","page":"a","value":"Antes: final.","start":7}));
+    let service=delivery::TargetTracker::start();std::thread::sleep(Duration::from_millis(150));
+    native.command(json!({"operation":"navigate"}));
+    {
+        let session=service.begin();let target=session.freeze();assert_eq!(delivery::process_id(target),Some(native_pid));
+        let result=delivery::deliver(Some(&session),target,"primer ",false);assert!(result.sent&&result.verified,"{}",serde_json::to_string(&result).unwrap());
+        assert_eq!(native.command(json!({"operation":"read"}))["a"],"Antes: primer final.");
+    }
+    {
+        let session=service.begin();let old=session.freeze();
+        native.command(json!({"operation":"focus","page":"b","value":"Inicio: fin","start":8}));
+        let result=delivery::deliver(Some(&session),old,"nuevo ",false);assert!(result.sent&&result.verified,"{}",serde_json::to_string(&result).unwrap());
+        let actual=native.command(json!({"operation":"read"}));assert_eq!(actual["b"],"Inicio: nuevo fin");assert_eq!(actual["a"],"Antes: primer final.");assert_eq!(actual["changesB"],1);
+    }
+    {
+        native.command(json!({"operation":"focus","page":"a","value":"hola hola","start":4}));
+        let session=service.begin();let old=session.freeze();
+        native.command(json!({"operation":"navigate"}));
+        native.command(json!({"operation":"focus","page":"a","start":0}));
+        let result=delivery::deliver(Some(&session),old,"hola ",false);assert!(result.sent&&result.verified,"{}",serde_json::to_string(&result).unwrap());
+        let actual=native.command(json!({"operation":"read"}));assert_eq!(actual["a"],"hola hola hola");assert_eq!(actual["changesA"],1);
+    }
+    let mut browser=Fixture::browser();let paragraph="Mensaje repetido. Fórmula: 2⁸ y log₂(32). 🌻 ".repeat(300);
+    for page in ["a","b"]{
+        browser.command(json!({"operation":"focus","page":page,"value":"Antes: ","start":7}));
+        std::thread::sleep(Duration::from_millis(100));
+        native.command(json!({"operation":"navigate"}));let session=service.begin();let target=session.freeze();
+        browser.command(json!({"operation":"focus","page":page,"value":"Antes: ","start":7}));
+        let result=delivery::deliver(Some(&session),target,&paragraph,false);assert!(result.sent&&result.verified,"{}",serde_json::to_string(&result).unwrap());
+        let actual=browser.command(json!({"operation":"read"}));assert_eq!(actual[page]["value"],format!("Antes: {paragraph}"));assert_eq!(actual[page]["inputs"],1);
+    }
+    std::fs::write(native.path.join("retained-results.json"),"{\"before_start\":true,\"late_field_choice\":true,\"late_caret\":true,\"repeated_text\":true,\"long_browser_fields\":true}").unwrap();
+}
 #[test]
 #[ignore="Checks optional Enter against isolated local chats, never real messages"]
 fn optional_enter_sends_once_only_after_a_verified_paste_in_the_same_field(){

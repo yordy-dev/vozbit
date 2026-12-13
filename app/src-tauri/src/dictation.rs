@@ -13,9 +13,17 @@ use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, State};
 const MAX_DURATION: Duration = Duration::from_secs(120);
 static SESSION_CANCELLED: AtomicBool = AtomicBool::new(false);
 static OVERLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+static JOB_ACTIVE: AtomicBool = AtomicBool::new(false);
 const ERROR_DISPLAY_TIME: Duration = Duration::from_millis(2800);
 
+struct DictationLease;
+impl DictationLease {
+    fn acquire()->Result<Self,String>{JOB_ACTIVE.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).map(|_|Self).map_err(|_|"Ya hay un dictado o reprocesamiento en curso".into())}
+}
+impl Drop for DictationLease{fn drop(&mut self){JOB_ACTIVE.store(false,Ordering::Release);}}
+
 struct Session {
+    _lease: DictationLease,
     stop: Arc<AtomicBool>,
     task: tauri::async_runtime::JoinHandle<Result<CapturedInput, String>>,
     target_tracker: Option<delivery::TargetTracker>,
@@ -233,6 +241,7 @@ pub async fn dictation_start(
     if !matches!(language.as_str(), "auto" | "es" | "en") {
         return Err("El idioma seleccionado no es válido".into());
     }
+    let lease=DictationLease::acquire()?;
     crate::diagnostics::ensure_transcription_capacity(&app)?;
     crate::learning::stop();
     if storage::read_setting(&app, "private_mode")?.as_deref() == Some("true") {
@@ -256,7 +265,7 @@ pub async fn dictation_start(
         if session_slot.is_some() {
             return Err("Ya hay una grabación en curso".into());
         }
-        let target_tracker = auto_insert.then(delivery::TargetTracker::start);
+        let target_tracker = auto_insert.then(|| app.state::<delivery::TargetTracker>().begin());
         let stop = Arc::new(AtomicBool::new(false));
         let stop_for_worker = stop.clone();
         let worker_app = app.clone();
@@ -293,6 +302,7 @@ pub async fn dictation_start(
             result
         });
         *session_slot = Some(Session {
+            _lease: lease,
             stop,
             task,
             target_tracker,
@@ -366,6 +376,7 @@ pub async fn dictation_stop(
         return Err("El idioma seleccionado no es válido".into());
     }
     let session = take_session(&state)?;
+    let _lease=session._lease;
     let indicator_visible = session.indicator_visible;
     let target_tracker = session.target_tracker;
     let auto_insert = session.auto_insert;
@@ -553,6 +564,7 @@ pub async fn dictation_stop(
                     // Windows and Chromium can accept the insertion before UI Automation
                     // confirms it. Let the observer verify the actual field contents instead
                     // of suppressing learning on a false-negative delivery acknowledgement.
+                    let delivery_target=status.actual_target();
                     if let Some(pid) = delivery::process_id(delivery_target) {
                         crate::learning::observe(&worker_app, pid, &delivered_text);
                     }
@@ -560,7 +572,7 @@ pub async fn dictation_stop(
                 } else {
                     delivery::skipped()
                 };
-                if indicator_visible && (!auto_insert || delivery.sent) {
+                if indicator_visible && (!auto_insert || delivery.verified) {
                     let _ = worker_app.emit("dictation://state", "done");
                     std::thread::sleep(Duration::from_millis(220));
                 }
@@ -587,9 +599,9 @@ pub async fn dictation_stop(
         }
     }
     match &result {
-        Ok(r) if auto_insert && !r.delivery.sent => {
+        Ok(r) if auto_insert && !r.delivery.verified => {
             if indicator_visible {
-                show_overlay_error(&app, "No se pudo insertar");
+                show_overlay_error(&app, if r.delivery.sent {"Revisa el destino"} else {"No se pudo insertar"});
             } else {
                 hide_overlay(&app);
                 let _ = app.emit("dictation://state", "idle");
@@ -630,6 +642,7 @@ pub async fn dictation_reprocess(
     last_result: State<'_, LastResultState>,
     language: String,
 ) -> Result<DictationResult, String> {
+    let _lease=DictationLease::acquire()?;
     if storage::read_setting(&app, "private_mode")?.as_deref() == Some("true") {
         return Err("El modo privado no conserva audio para reprocesarlo".into());
     }
@@ -725,4 +738,16 @@ pub async fn dictation_cancel(
         let _ = app.emit("dictation://state", "idle");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_one_dictation_job_can_own_cancellation_and_delivery(){
+        let first=DictationLease::acquire().unwrap();
+        assert!(DictationLease::acquire().is_err());
+        drop(first);
+        assert!(DictationLease::acquire().is_ok());
+    }
 }

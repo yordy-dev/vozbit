@@ -26,7 +26,7 @@ try {
   // This is a brand-new disposable profile, never a personal browser profile.
   const executable=process.env.VOZBIT_TEST_BROWSER || join(process.env.LOCALAPPDATA,'ms-playwright/chromium-1234/chrome-win64/chrome.exe');
   chromeLog=openSync(join(directory,'browser.log'),'w');
-  chrome=spawn(executable,[`--user-data-dir=${profile}`,'--remote-debugging-port=0','--enable-logging=stderr','--disable-extensions','--no-first-run','--no-default-browser-check','--disable-background-networking','--window-size=720,650','--new-window',base+'/a'],{stdio:['ignore','ignore',chromeLog],windowsHide:false});
+  chrome=spawn(executable,[`--user-data-dir=${profile}`,'--remote-debugging-port=0','--enable-logging=stderr','--disable-extensions','--no-first-run','--no-default-browser-check','--disable-background-networking','--window-size=720,650','--new-window','about:blank'],{stdio:['ignore','ignore',chromeLog],windowsHide:false});
   let port;
   for(let i=0;i<200;i++){try{port=Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0]);break;}catch{}await pause(50);}
   if(!port)throw Error('Isolated Chromium did not start');
@@ -36,8 +36,7 @@ try {
   const pending=new Map();let id=1;
   socket.onmessage=({data})=>{const message=JSON.parse(data),item=pending.get(message.id);if(!item)return;pending.delete(message.id);clearTimeout(item.timer);message.error?item.reject(Error(JSON.stringify(message.error))):item.resolve(message.result);};
   rpc=(method,params={},sessionId)=>new Promise((resolve,reject)=>{const requestId=id++;const timer=setTimeout(()=>{pending.delete(requestId);reject(Error('CDP timeout '+method));},15000);pending.set(requestId,{resolve,reject,timer});socket.send(JSON.stringify({id:requestId,method,params,...(sessionId?{sessionId}:{})}));});
-  const {targetInfos}=await rpc('Target.getTargets');const first=targetInfos.find(target=>target.type==='page'&&target.url===base+'/a');
-  if(!first)throw Error('The initial local test page was not created');targets.set('a',first.targetId);const attached=await rpc('Target.attachToTarget',{targetId:first.targetId,flatten:true});sessions.set('a',attached.sessionId);await loaded('a');
+  await newPage('a',base+'/a');
   await newPage('b',base+'/b');await newPage('notes',base+'/notes');
   await writeFile(join(directory,'ready.json'),JSON.stringify({pid:chrome.pid,browser:version.Browser,native:true}));
   async function command(message){

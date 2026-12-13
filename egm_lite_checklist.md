@@ -31,3 +31,13 @@ El usuario aprobó corregir la espera posterior al dictado y añadir un interrup
 - [x] Reducir trabajo pendiente al terminar, conservar todas las muestras y comprobar calidad con el mismo modelo y decodificador.
 - [x] Persistir y mostrar «Enviar con Enter» en Texto y diccionario; comprobar encendido, apagado, cancelación, cambio de foco y posición posterior al pegado.
 - [x] Verificar las pruebas relevantes, compilar 0.6.3, comprobar el instalador y dejar la app abierta con los ajustes existentes. Integridad y 32 archivos aprobados; interruptor comprobado en la app compilada, valor original restaurado y apertura normal sin depuración temporal.
+
+## Destino y notificaciones 0.6.5 — corrección autorizada
+
+El usuario informa de pegado incorrecto al consultar otra app y volver a seleccionar ChatGPT al terminar. Autoriza investigar, corregir, probar y subir los cambios. Se usa comprobación en este contexto; no se presenta como revisión Goldfish independiente.
+
+- [x] Mantener un observador nativo compartido durante la vida de la app, con elección explícita y sin capturar teclas escritas; separar el destino de entrega del seguimiento posterior.
+- [x] Esperar al clic/Tab pendiente y refrescar el punto de inserción antes de congelar la entrega; comprobar cambios de intención y foco antes de cualquier pegado o Enter.
+- [x] Usar notificaciones WinRT con identidad e icono propios de Vozbit, sin recurrir a PowerShell ni depender de la carpeta del ejecutable.
+- [x] Reproducir los casos con chats y ventanas locales aisladas, texto largo, cierre del destino, cancelación y notificaciones; conservar diseño, historial y ajustes. 62 pruebas unitarias, 36 comprobaciones estáticas, cinco pruebas de escritorio y tres mutaciones seleccionadas aprobadas. Comprobación de este contexto, sin revisión independiente.
+- [ ] Compilar, verificar el paquete y publicar solo los cambios comprobados, con un registro breve de hallazgos y límites.

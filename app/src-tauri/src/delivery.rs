@@ -91,6 +91,7 @@ struct TextFocusProbe {
     _com: ComApartment,
 }
 
+#[derive(Clone)]
 struct NativeAnchor {
     target: DeliveryTarget,
     element: IUIAutomationElement,
@@ -139,8 +140,10 @@ impl TabAnchor {
     }
 }
 
+#[derive(Clone)]
 struct LogicalSelection { whole:String, prefix:String, through:String }
 impl LogicalSelection {
+    fn after_insert(&self,text:&str)->Option<String>{Some(format!("{}{}{}",self.prefix,text,self.whole.strip_prefix(&self.through)?))}
     fn capture(element:&IUIAutomationElement,range:&IUIAutomationTextRange)->Option<Self>{
         unsafe{
             let document=element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?.DocumentRange().ok()?;
@@ -197,6 +200,7 @@ fn focus_native_control(target:DeliveryTarget){
 
 impl NativeAnchor {
     fn restore(&self, focus: bool) -> bool {
+        if element_id(&self.element,self.target.pid)!=self.target.text_element{return false;}
         if focus&&self.tab.is_none()&&TabAnchor::supports_window(self.target)&&title_hash(self.target.hwnd)!=self.target.title_hash{return false;}
         if focus&&self.tab.as_ref().is_some_and(|tab|!tab.restore()){return false;}
         if !writable_element(&self.element) {return false;}
@@ -282,17 +286,31 @@ impl TextFocusProbe {
 
     fn chosen_by(&self, intent: crate::input_intent::Intent) -> Option<NativeAnchor> {
         let anchor = self.anchor(true)?;
+        self.field_was_chosen(&anchor.element,intent).then_some(anchor)
+    }
+
+    fn blocked_by(&self,intent:crate::input_intent::Intent)->bool{
+        let Ok(element)=(unsafe{self.automation.GetFocusedElement()})else{return false;};
+        let password=unsafe{element.CurrentIsPassword()}.is_ok_and(|value|value.as_bool());
+        let own_editor=unsafe{element.CurrentProcessId()}.ok()==Some(std::process::id() as i32)&&writable_element(&element);
+        (password||own_editor)&&self.field_was_chosen(&element,intent)
+    }
+
+    fn field_was_chosen(&self,focused:&IUIAutomationElement,intent:crate::input_intent::Intent)->bool{
+        (||{
         if let crate::input_intent::Action::Pointer(x,y) = intent.action {
+            let pid=unsafe{focused.CurrentProcessId().ok()?} as u32;
+            let expected=element_id(focused,pid)?;
             let mut element = unsafe { self.automation.ElementFromPoint(windows::Win32::Foundation::POINT{x,y}).ok()? };
             let walker = unsafe { self.automation.ControlViewWalker().ok()? };
             let mut matched = false;
             for _ in 0..12 {
-                if element_id(&element,anchor.target.pid) == anchor.target.text_element { matched = true; break; }
+                if element_id(&element,pid) == Some(expected) { matched = true; break; }
                 element = unsafe { walker.GetParentElement(&element).ok()? };
             }
             if !matched { return None; }
         }
-        Some(anchor)
+        Some(true)})()==Some(true)
     }
 
 }
@@ -341,7 +359,7 @@ fn element_contains(element: &IUIAutomationElement, text: &str) -> Option<bool> 
             value
                 .replace("\r\n", "\n")
                 .replace('\r', "\n")
-                .contains(expected.trim_end())
+                .trim_end()==expected.trim_end()
         };
         if value.as_deref().is_some_and(matches) {
             return Some(true);
@@ -376,6 +394,16 @@ fn supported_text_control(control_type: UIA_CONTROLTYPE_ID) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_acknowledgement_requires_the_new_full_content(){
+        assert_eq!(expected_replacement("hola hola",4,4," hola"),Some("hola hola hola".into()));
+        assert_eq!(expected_replacement("a🌻b",1,3,"2⁸"),Some("a2⁸b".into()));
+        assert_eq!(expected_replacement("abc",3,1,"x"),None);
+        assert_eq!(expected_replacement("abc",0,4,"x"),None);
+        let selection=LogicalSelection{whole:"Antes: final".into(),prefix:"Antes: ".into(),through:"Antes: final".into()};
+        assert_eq!(selection.after_insert("nuevo"),Some("Antes: nuevo".into()));
+    }
 
     #[test]
     fn edit_and_document_are_supported_text_controls() {
@@ -554,14 +582,21 @@ fn capture_text_target(probe: Option<&TextFocusProbe>) -> Option<DeliveryTarget>
 
 /// Keeps the latest *verified* text focus, including when another non-text
 /// window becomes foreground while the user is speaking.
-pub struct TargetTracker {
+#[derive(Clone)]
+pub struct TargetTracker(Arc<TrackerWorker>,bool);
+
+struct TrackerWorker {
     stop: Arc<AtomicBool>,
     latest: Arc<Mutex<Option<DeliveryTarget>>>,
     commands: mpsc::Sender<TrackerCommand>,
-    worker: Option<JoinHandle<()>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 enum TrackerCommand {
+    Begin(mpsc::SyncSender<()>),
+    End,
+    Unchanged { target:DeliveryTarget, reply:mpsc::SyncSender<bool> },
+    Expected { target:DeliveryTarget,text:String,reply:mpsc::SyncSender<Option<String>> },
     Contains {
         target: DeliveryTarget,
         text: String,
@@ -588,9 +623,12 @@ struct TrackingSession {
     // All retained COM objects must be released before the apartment.
     monitor: Option<crate::input_intent::Monitor>,
     anchor: Option<NativeAnchor>,
+    frozen_anchor: Option<NativeAnchor>,
+    frozen_revision: u64,
     probe: Option<TextFocusProbe>,
     choice: crate::destination_core::Destination<DeliveryTarget>,
-    keyboard_intent: Option<crate::input_intent::Intent>,
+    pending_intent: Option<crate::input_intent::Intent>,
+    active: bool,
     refreshed: Instant,
 }
 impl TrackingSession {
@@ -601,49 +639,68 @@ impl TrackingSession {
         let anchor = probe.as_ref().and_then(|probe|probe.anchor(true));
         let mut choice = crate::destination_core::Destination::default();
         if monitor.is_some() { if let Some(anchor) = anchor.as_ref() { choice.choose(anchor.target,started); } }
-        Self {probe,anchor,choice,monitor,keyboard_intent:None,refreshed:Instant::now()}
+        Self {probe,anchor,frozen_anchor:None,frozen_revision:0,choice,monitor,pending_intent:None,active:false,refreshed:Instant::now()}
     }
     fn tick(&mut self) {
-        if self.choice.frozen() { return; }
         let intents: Vec<_> = self.monitor.as_ref().map(|m| m.receiver.try_iter().collect()).unwrap_or_default();
         for intent in intents {
-            if matches!(intent.action,crate::input_intent::Action::Keyboard){self.keyboard_intent=Some(intent);}
-            else{self.keyboard_intent=None;self.apply_intent(intent);}
+            self.pending_intent=Some(intent);
         }
-        self.settle_keyboard();
-        if self.refreshed.elapsed() >= Duration::from_millis(100) {
+        self.settle_intent();
+        if self.active && self.pending_intent.is_none() && self.refreshed.elapsed() >= Duration::from_millis(100) {
             if let Some(mut anchor) = self.probe.as_ref().and_then(|probe|probe.anchor(false)) {
                 if self.choice.current().is_some_and(|target| target.text_element == anchor.target.text_element && target.pid == anchor.target.pid) { anchor.tab=self.anchor.as_ref().and_then(|old|old.tab.clone());self.anchor = Some(anchor); }
             }
             self.refreshed = Instant::now();
         }
     }
-    fn apply_intent(&mut self,intent:crate::input_intent::Intent){
+    fn settle_intent(&mut self){
+        let Some(intent)=self.pending_intent else{return;};
+        // The low-level key-up hook runs before the destination app necessarily
+        // handles the click or Tab. Let its UI Automation focus catch up.
+        let age=crate::input_intent::now_ms().saturating_sub(intent.at);if age<60{return;}
+        if self.probe.as_ref().is_some_and(|probe|probe.blocked_by(intent)){
+            if self.choice.clear(intent.at){self.anchor=None;}
+            self.pending_intent=None;return;
+        }
         if let Some(anchor)=self.probe.as_ref().and_then(|probe|probe.chosen_by(intent)){
             if self.choice.choose(anchor.target,intent.at){self.anchor=Some(anchor);}
+            self.pending_intent=None;
         }
-    }
-    fn settle_keyboard(&mut self){
-        let Some(intent)=self.keyboard_intent else{return;};
-        // The low-level key-up hook runs before the destination app necessarily
-        // handles Tab. Let its UI Automation focus catch up before choosing.
-        let age=crate::input_intent::now_ms().saturating_sub(intent.at);if age<60{return;}
-        if let Some(anchor)=self.probe.as_ref().and_then(|probe|probe.chosen_by(intent)){
-            let changed=self.choice.current().is_none_or(|old|old.text_element!=anchor.target.text_element);
-            if changed||age>=300{if self.choice.choose(anchor.target,intent.at){self.anchor=Some(anchor);}self.keyboard_intent=None;}
-        }
-        if age>=300{self.keyboard_intent=None;}
+        if age>=300{self.pending_intent=None;}
     }
     fn freeze(&mut self)->Option<DeliveryTarget>{
-        self.tick();let until=Instant::now()+Duration::from_millis(320);
-        while self.keyboard_intent.is_some()&&Instant::now()<until{std::thread::sleep(Duration::from_millis(15));self.tick();}
-        self.choice.freeze()
+        self.frozen_anchor=None;
+        let until=Instant::now()+Duration::from_millis(700);
+        while Instant::now()<until{
+            let revision=crate::input_intent::revision();
+            self.active=true;self.refreshed=Instant::now()-Duration::from_millis(100);self.tick();self.active=false;
+            if self.pending_intent.is_none()&&revision==crate::input_intent::revision(){
+                self.frozen_revision=revision;self.frozen_anchor=self.anchor.clone();
+                return self.choice.clone().freeze().and(self.frozen_anchor.as_ref().map(|anchor|anchor.target));
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        None
+    }
+    fn unchanged(&self,target:DeliveryTarget)->bool{
+        self.frozen_revision==crate::input_intent::revision()
+            &&self.pending_intent.is_none()
+            &&self.frozen_anchor.as_ref().is_some_and(|anchor|anchor.target==target)
     }
     fn restore(&self,target: DeliveryTarget,focus:bool) -> bool {
-        self.anchor.as_ref().filter(|a| a.target.pid == target.pid && a.target.text_element == target.text_element && a.target.focus == target.focus).is_some_and(|a| a.restore(focus))
+        self.frozen_anchor.as_ref().filter(|a| a.target == target).is_some_and(|a| a.restore(focus))
     }
     fn contains(&self,target:DeliveryTarget,text:&str) -> Option<bool> {
-        self.anchor.as_ref().filter(|a| a.target.pid == target.pid && a.target.text_element == target.text_element).and_then(|a| element_contains(&a.element,text))
+        self.frozen_anchor.as_ref().filter(|a| a.target == target).and_then(|a| element_contains(&a.element,text))
+    }
+    fn expected(&self,target:DeliveryTarget,text:&str)->Option<String>{
+        let anchor=self.frozen_anchor.as_ref().filter(|anchor|anchor.target==target)?;
+        if let Some((start,end))=anchor.edit_selection{return expected_replacement(&native_text(target)?,start,end,text);}
+        // Chromium can return the accessible name as DocumentRange text for an
+        // empty textbox. Its actual empty Value must take precedence.
+        if unsafe{anchor.element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).and_then(|value|value.CurrentValue())}.is_ok_and(|value|value.is_empty()) {return Some(text.into());}
+        anchor.logical_selection.as_ref()?.after_insert(text)
     }
 }
 
@@ -652,16 +709,25 @@ impl TargetTracker {
         let stop = Arc::new(AtomicBool::new(false));
         let latest = Arc::new(Mutex::new(None));
         let (commands, requests) = mpsc::channel();
+        let (ready,started)=mpsc::sync_channel(1);
         let worker_stop = stop.clone();
         let worker_latest = latest.clone();
         let worker = std::thread::Builder::new()
             .name("voicetext-text-focus".into())
             .spawn(move || {
                 let mut session = TrackingSession::new();
+                if let Ok(mut slot)=worker_latest.lock(){*slot=session.choice.current();}
+                let _=ready.send(());
                 while !worker_stop.load(Ordering::Acquire) {
                     session.tick();
                     if let Ok(mut slot) = worker_latest.lock() { *slot = session.choice.current(); }
                     match requests.recv_timeout(Duration::from_millis(25)) {
+                        Ok(TrackerCommand::Begin(reply)) => {
+                            session.active=true;session.frozen_anchor=None;session.tick();let _=reply.send(());
+                        }
+                        Ok(TrackerCommand::End)=>{session.active=false;session.frozen_anchor=None;}
+                        Ok(TrackerCommand::Unchanged {target,reply})=>{let _=reply.send(session.unchanged(target));}
+                        Ok(TrackerCommand::Expected {target,text,reply})=>{let _=reply.send(session.expected(target,&text));}
                         Ok(TrackerCommand::Contains { target, text, reply }) => {
                             let _ = reply.send(session.contains(target, &text));
                         }
@@ -701,21 +767,23 @@ impl TargetTracker {
                 }
             })
             .ok();
-        Self {
-            stop,
-            latest,
-            commands,
-            worker,
-        }
+        let _=started.recv_timeout(Duration::from_secs(2));
+        Self(Arc::new(TrackerWorker { stop, latest, commands, worker:Mutex::new(worker) }),false)
+    }
+
+    pub fn begin(&self) -> Self {
+        let (reply,result)=mpsc::sync_channel(1);
+        if self.0.commands.send(TrackerCommand::Begin(reply)).is_ok(){let _=result.recv_timeout(Duration::from_secs(2));}
+        Self(self.0.clone(),true)
     }
 
     pub fn latest(&self) -> Option<DeliveryTarget> {
-        self.latest.lock().ok().and_then(|slot| *slot)
+        self.0.latest.lock().ok().and_then(|slot| *slot)
     }
 
     #[cfg(test)] pub fn snapshot(&self) -> Option<DeliveryTarget> {
         let (reply, result) = mpsc::sync_channel(1);
-        if self.commands.send(TrackerCommand::Snapshot(reply)).is_ok() {
+        if self.0.commands.send(TrackerCommand::Snapshot(reply)).is_ok() {
             if let Ok(target) = result.recv_timeout(Duration::from_secs(2)) {
                 return target;
             }
@@ -725,18 +793,28 @@ impl TargetTracker {
 
     pub fn freeze(&self) -> Option<DeliveryTarget> {
         let (reply,result) = mpsc::sync_channel(1);
-        self.commands.send(TrackerCommand::Freeze(reply)).ok()?;
+        self.0.commands.send(TrackerCommand::Freeze(reply)).ok()?;
         result.recv_timeout(Duration::from_secs(2)).ok().flatten()
     }
 
     fn restore(&self,target:DeliveryTarget,focus:bool) -> bool {
         let (reply,result) = mpsc::sync_channel(1);
-        self.commands.send(TrackerCommand::Restore {target,focus,reply}).is_ok() && result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+        self.0.commands.send(TrackerCommand::Restore {target,focus,reply}).is_ok() && result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+
+    fn input_unchanged(&self,target:DeliveryTarget)->bool{
+        let(reply,result)=mpsc::sync_channel(1);
+        self.0.commands.send(TrackerCommand::Unchanged {target,reply}).is_ok()&&result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    }
+    fn expected(&self,target:DeliveryTarget,text:&str)->Option<String>{
+        let(reply,result)=mpsc::sync_channel(1);
+        self.0.commands.send(TrackerCommand::Expected {target,text:text.into(),reply}).ok()?;
+        result.recv_timeout(Duration::from_secs(2)).ok().flatten()
     }
 
     fn contains(&self, target: DeliveryTarget, text: &str) -> Option<bool> {
         let (reply, result) = mpsc::sync_channel(1);
-        self.commands
+        self.0.commands
             .send(TrackerCommand::Contains {
                 target,
                 text: text.replace("\r\n", "\n"),
@@ -752,7 +830,7 @@ impl TargetTracker {
     fn verify(&self, target: DeliveryTarget) -> FocusVerification {
         let (reply, result) = mpsc::sync_channel(1);
         if self
-            .commands
+            .0.commands
             .send(TrackerCommand::Verify {
                 pid: target.pid,
                 expected: target.text_element,
@@ -768,10 +846,14 @@ impl TargetTracker {
     }
 }
 
-impl Drop for TargetTracker {
+impl Drop for TargetTracker{
+    fn drop(&mut self){if self.1{let _=self.0.commands.send(TrackerCommand::End);}}
+}
+
+impl Drop for TrackerWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
+        if let Some(worker) = self.worker.get_mut().ok().and_then(Option::take) {
             let _ = worker.join();
         }
     }
@@ -784,8 +866,16 @@ pub struct DeliveryStatus {
     pub(crate) enter_sent: bool,
     #[serde(skip)]
     enter_revision: Option<u64>,
+    #[serde(skip)]
+    actual_target: Option<DeliveryTarget>,
     pub(crate) reason: Option<String>,
     pub(crate) code: Option<String>,
+}
+
+impl DeliveryStatus { pub(crate) fn actual_target(&self)->Option<DeliveryTarget>{self.actual_target} }
+
+fn unconfirmed(target:DeliveryTarget,reason:&str)->DeliveryStatus{
+    DeliveryStatus{sent:true,verified:false,enter_sent:false,enter_revision:None,actual_target:Some(target),code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some(reason.into())}
 }
 
 pub fn skipped() -> DeliveryStatus {
@@ -794,6 +884,7 @@ pub fn skipped() -> DeliveryStatus {
         verified: false,
         enter_sent: false,
         enter_revision: None,
+        actual_target: None,
         reason: None,
         code: None,
     }
@@ -831,6 +922,7 @@ fn manual(code: &str, reason: &str) -> DeliveryStatus {
         verified: false,
         enter_sent: false,
         enter_revision: None,
+        actual_target: None,
         reason: Some(reason.into()),
         code: Some(code.into()),
     }
@@ -858,7 +950,7 @@ fn native_edit(target: DeliveryTarget) -> bool {
     name == "edit" || name.starts_with("richedit") || name.starts_with("windowsforms10.edit.")
 }
 
-fn native_contains(target: DeliveryTarget, text: &str) -> Option<bool> {
+fn native_text(target: DeliveryTarget) -> Option<String> {
     if !native_edit(target) {
         return None;
     }
@@ -894,11 +986,17 @@ fn native_contains(target: DeliveryTarget, text: &str) -> Option<bool> {
     {
         return None;
     }
-    Some(
-        String::from_utf16_lossy(&value[..copied.min(length)])
-            .replace("\r\n", "\n")
-            .contains(text.trim_end()),
-    )
+    Some(String::from_utf16_lossy(&value[..copied.min(length)]))
+}
+
+fn expected_replacement(whole:&str,start:u32,end:u32,text:&str)->Option<String>{
+    let mut units:Vec<_>=whole.encode_utf16().collect();
+    if start>end||end as usize>units.len(){return None;}
+    units.splice(start as usize..end as usize,text.encode_utf16());String::from_utf16(&units).ok()
+}
+
+fn native_contains(target:DeliveryTarget,text:&str)->Option<bool>{
+    Some(native_text(target)?.replace("\r\n","\n").replace('\r',"\n").trim_end()==text.replace("\r\n","\n").replace('\r',"\n").trim_end())
 }
 
 fn validate_window(target: DeliveryTarget) -> Result<(), (&'static str, &'static str)> {
@@ -1002,7 +1100,18 @@ fn restore_target(
     Ok(())
 }
 
-pub fn deliver(
+pub fn deliver(tracker:Option<&TargetTracker>,mut target:Option<DeliveryTarget>,text:&str,keep_clipboard:bool)->DeliveryStatus {
+    for _ in 0..3 {
+        let result=deliver_once(tracker,target,text,keep_clipboard);
+        if result.sent || crate::transcription::cancelled(){return result;}
+        let changed=tracker.zip(target).is_some_and(|(tracker,target)|!tracker.input_unchanged(target));
+        if !changed{return result;}
+        target=tracker.and_then(TargetTracker::freeze);
+    }
+    manual("TARGET_INPUT_CHANGED","El destino sigue cambiando; el dictado se conserva en Vozbit para evitar pegarlo en otro campo")
+}
+
+fn deliver_once(
     tracker: Option<&TargetTracker>,
     target: Option<DeliveryTarget>,
     text: &str,
@@ -1011,10 +1120,10 @@ pub fn deliver(
     let Some(target) = target else {
         return manual(
             "NO_TEXT_TARGET",
-            "No se identificó una ventana de destino externa; copia el texto manualmente",
+            "No se pudo confirmar un campo de texto compatible; el dictado sigue disponible en Inicio",
         );
     };
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return manual("EMPTY_TEXT", "No hay texto que enviar");
     }
     let units = text.encode_utf16().collect::<Vec<_>>();
@@ -1040,6 +1149,7 @@ pub fn deliver(
             "No se pudo verificar el cursor de texto; el texto quedó en Inicio",
         );
     };
+    if !tracker.input_unchanged(target){return manual("TARGET_INPUT_CHANGED","El destino cambió antes de pegar");}
     if let Err((code, reason)) = restore_target(target, tracker) {
         return manual(code, reason);
     }
@@ -1064,6 +1174,7 @@ pub fn deliver(
         return manual("CANCELLED", "Dictado cancelado");
     }
     // Clipboard preparation may yield; confirm the destination again before pasting.
+    if !tracker.input_unchanged(target){return manual("TARGET_INPUT_CHANGED","El destino cambió antes de pegar");}
     if let Err((code, reason)) = restore_target(target, tracker) {
         return manual(code, reason);
     }
@@ -1082,6 +1193,12 @@ pub fn deliver(
             "Suelta las teclas antes de insertar el texto",
         );
     }
+    if crate::transcription::cancelled(){return manual("CANCELLED","Dictado cancelado");}
+    if !tracker.input_unchanged(target){return manual("TARGET_INPUT_CHANGED","El destino cambió antes de pegar");}
+    if !native_edit(target) && (unsafe{GetForegroundWindow()} as usize!=target.hwnd || !matches!(tracker.verify(target),FocusVerification::Matched)){
+        return manual("TARGET_FOCUS_CHANGED","El campo cambió antes del pegado; el dictado sigue disponible en Vozbit");
+    }
+    let expected=tracker.expected(target,text);
     let events = [
         key_event(VK_CONTROL, false),
         key_event(VK_V, false),
@@ -1089,6 +1206,9 @@ pub fn deliver(
         key_event(VK_CONTROL, true),
     ];
     let enter_revision=crate::input_intent::revision();
+    if crate::transcription::cancelled(){return manual("CANCELLED","Dictado cancelado");}
+    if !tracker.input_unchanged(target){return manual("TARGET_INPUT_CHANGED","El destino cambió antes de pegar");}
+    if !native_edit(target)&&unsafe{GetForegroundWindow()} as usize!=target.hwnd{return manual("TARGET_FOCUS_CHANGED","La ventana cambió antes del pegado; el dictado sigue disponible en Vozbit");}
     let sent = if native_edit(target) {
         let mut result = 0usize;
         let accepted = unsafe {
@@ -1105,7 +1225,9 @@ pub fn deliver(
         if accepted != 0 {
             events.len() as u32
         } else {
-            0
+            // A timeout does not prove the destination will never handle WM_PASTE.
+            clipboard.keep_payload();
+            return unconfirmed(target,"El editor no confirmó el pegado a tiempo. El dictado sigue en Inicio y en el portapapeles; comprueba el destino antes de volver a pegar");
         }
     } else {
         unsafe {
@@ -1117,13 +1239,19 @@ pub fn deliver(
         }
     };
     if sent != events.len() as u32 {
+        if sent>0{
+            let release=[key_event(VK_V,true),key_event(VK_CONTROL,true)];
+            unsafe{SendInput(release.len() as u32,release.as_ptr(),std::mem::size_of::<INPUT>() as i32);}
+            clipboard.keep_payload();
+            return unconfirmed(target,"Windows aceptó solo parte de las teclas. No se repitió el envío; el texto sigue en Inicio y en el portapapeles");
+        }
         return manual("INPUT_REJECTED", "Windows no aceptó todas las teclas. El texto sigue disponible para copia manual; un destino elevado puede bloquear el envío");
     }
     let started = Instant::now();
     let mut verified = false;
     while started.elapsed() < Duration::from_millis(900) {
         std::thread::sleep(Duration::from_millis(20));
-        match native_contains(target, text).or_else(|| tracker.contains(target, text)) {
+        match expected.as_deref().and_then(|expected|native_contains(target, expected).or_else(|| tracker.contains(target, expected))) {
             Some(true) => {
                 verified = true;
                 break;
@@ -1132,13 +1260,16 @@ pub fn deliver(
             None => {}
         }
     }
+    // Until confirmed, a delayed editor might still read this payload.
+    if !verified{clipboard.keep_payload();}
     let warning = clipboard.restore().err();
-    if !verified{return DeliveryStatus{sent:true,verified:false,enter_sent:false,enter_revision:None,code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some("No se pudo confirmar el pegado. Comprueba el campo antes de volver a pegar; el dictado sigue disponible en Vozbit".into())};}
+    if !verified{return unconfirmed(target,"No se pudo confirmar el pegado. El dictado queda en Inicio y en el portapapeles; comprueba el campo antes de volver a pegar");}
     DeliveryStatus {
         sent: true,
         verified,
         enter_sent: false,
         enter_revision: Some(enter_revision),
+        actual_target: Some(target),
         code: warning.as_ref().map(|_| "CLIPBOARD_RESTORE".into()),
         reason: warning,
     }
@@ -1146,7 +1277,7 @@ pub fn deliver(
 
 pub(crate) fn maybe_enter(tracker:Option<&TargetTracker>,target:Option<DeliveryTarget>,status:&mut DeliveryStatus,enabled:bool){
     if !enabled||!status.sent||!status.verified||status.enter_sent{return;}
-    match enter_confirmed(tracker,target,status.enter_revision){
+    match enter_confirmed(tracker,status.actual_target.or(target),status.enter_revision){
         Ok(())=>status.enter_sent=true,
         Err(())=>{status.code=Some("AUTO_ENTER_SKIPPED".into());status.reason=Some("El texto se pegó, pero no se pulsó Enter porque no se pudo confirmar el foco o había teclas pulsadas. Puedes enviarlo manualmente.".into());}
     }

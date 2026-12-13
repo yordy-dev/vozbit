@@ -205,6 +205,8 @@ impl ClipboardPaste {
         Ok(paste)
     }
 
+    pub(crate) fn keep_payload(&mut self){self.keep=true;}
+
     pub(crate) fn restore(&mut self) -> Result<(), String> {
         let Some(_sequence) = self.sequence else {
             return Ok(());
