@@ -1,6 +1,6 @@
 [package]
 name = "voicetext-local"
-version = "0.6.3"
+version = "0.6.4"
 description = "Dictado local para Windows"
 authors = ["VoiceText Local"]
 edition = "2021"

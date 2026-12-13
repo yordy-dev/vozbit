@@ -32,7 +32,7 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 
 ## Así se ve Vozbit
 
-Las siguientes capturas corresponden a 0.5.13. La versión 0.6.1 simplifica Inicio y Diccionario y reúne las opciones secundarias en Ajustes.
+Las siguientes capturas corresponden a 0.5.13. La versión 0.6.4 simplifica Inicio y Diccionario y reúne las opciones secundarias en Ajustes.
 
 | Inicio compacto | Historial local | Diccionario personal |
 | --- | --- | --- |
@@ -72,6 +72,7 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 - Entrega al campo elegido mediante funciones locales de Windows, con recuperación de ventanas y pestañas compatibles, sin extensiones.
 - Indicador flotante para grabación, procesamiento, finalización y errores.
 - Reprocesamiento del último audio y copia automática opcional al portapapeles.
+- Envío con Enter opcional después del pegado confirmado; apagado por defecto.
 - Tarjeta de recuperación contextual únicamente cuando Windows no puede entregar o confirmar el texto.
 
 ### Transcripción y formato
@@ -95,7 +96,7 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 ## Descargar y empezar
 
 1. Descarga la [versión más reciente](https://github.com/yordy-dev/vozbit/releases/latest).
-2. Ejecuta `Vozbit_0.6.1_x64-setup.exe`.
+2. Ejecuta `Vozbit_0.6.4_x64-setup.exe`.
 3. Abre Vozbit y completa el tutorial inicial.
 4. Elige el micrófono y el motor local en **Configuración**.
 5. Coloca el cursor en un campo de texto y pulsa `Ctrl + Shift + Space`.
@@ -104,9 +105,9 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 > El instalador incluye los motores, los modelos locales y WebView2 para funcionar sin descargas adicionales durante la instalación. Por eso el archivo ocupa aproximadamente 1 GB.
 
 > [!WARNING]
-> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.6.1.txt`, incluido en la Release.
+> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.6.4.txt`, incluido en la Release.
 
-Los resultados medidos del reconocimiento y del pegado están en el [informe de 0.6.1](docs/56_ENTREGA_DICTADO_LOCAL_0.6.1.md). Son pruebas concretas, no una garantía de latencia o precisión para cualquier equipo.
+Los resultados medidos del procesamiento están en el [informe de 0.6.3](docs/61_PROCESAMIENTO_Y_ENTER_0.6.3.md). Son pruebas concretas, no una garantía de latencia o precisión para cualquier equipo.
 
 ## Requisitos y compatibilidad
 

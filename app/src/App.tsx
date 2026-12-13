@@ -440,7 +440,6 @@ export default function App() {
           </>}
         </main>
       </>}
-      <footer className="vt-simple-footer"><i/>En este equipo<span>Sin cuenta. Sin interrupciones.</span></footer>
     </div>
     {showTutorial && <Tutorial theme={settings.theme} navigate={setView} finish={() => void finishTutorial()} />}
   </>;

@@ -161,7 +161,6 @@ export function SettingsPanel(p: Props) {
     <aside className="vt-settings-sidebar" aria-label="Categorías de configuración">
       <p>CONFIGURACIÓN</p>
       <nav>{categories.map(item => <button key={item.id} type="button" className={category === item.id ? "active" : ""} aria-current={category === item.id ? "page" : undefined} onClick={() => selectCategory(item.id)}><Icon name={item.icon} size={17}/><span>{item.label}</span></button>)}</nav>
-      <div className="vt-settings-tail">Sin cuenta · datos en este equipo.</div>
     </aside>
 
     <div className="vt-settings-content" ref={contentRef}>

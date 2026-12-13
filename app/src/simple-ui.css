@@ -18,8 +18,6 @@
 .vt-simple .vt-source-row select{margin-top:3px;border:0;padding:4px 26px 4px 0!important;font-size:12px;min-height:30px;background-color:transparent;box-shadow:none}
 .vt-dictionary-link{display:flex;align-items:center;gap:10px;width:100%;border:0;border-top:1px solid var(--vt-stroke);padding:15px 0 6px;min-height:43px;background:transparent;color:var(--vt-text);text-align:left;font:12px "Segoe UI",sans-serif}
 .vt-dictionary-link svg:first-child{color:var(--vt-accent)}.vt-dictionary-link svg:last-child{margin-left:auto;color:var(--vt-text-tertiary)}.vt-dictionary-link:hover{color:var(--vt-accent)}
-.vt-simple-footer{display:flex;align-items:center;gap:6px;border-top:1px solid var(--vt-stroke);padding:12px 20px;min-height:42px;font-size:9px;color:var(--vt-text-tertiary);flex:none;background:var(--vt-surface)}
-.vt-simple-footer i{height:4px;width:4px;background:var(--vt-accent);border-radius:50%}.vt-simple-footer span{margin-left:auto;font-size:9px}
 .vt-back{display:flex;align-items:center;gap:6px;border:0;background:transparent;min-height:32px;padding:0;color:var(--vt-text-secondary);font-size:11px;margin-bottom:8px}
 .vt-simple-dictionary>h1{font-size:24px;font-weight:600;line-height:1.25;letter-spacing:-.8px;margin:0 0 5px}
 .vt-dictionary-caption{font-size:11px;line-height:1.6;color:var(--vt-text-secondary);margin:0 0 21px}
