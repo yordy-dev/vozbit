@@ -30,4 +30,4 @@ El usuario aprobó corregir la espera posterior al dictado y añadir un interrup
 - [x] Medir la versión anterior con audio de prueba largo y separar reconocimiento de entrega.
 - [x] Reducir trabajo pendiente al terminar, conservar todas las muestras y comprobar calidad con el mismo modelo y decodificador.
 - [x] Persistir y mostrar «Enviar con Enter» en Texto y diccionario; comprobar encendido, apagado, cancelación, cambio de foco y posición posterior al pegado.
-- [ ] Verificar las pruebas relevantes, compilar 0.6.3, comprobar el instalador y dejar la app abierta con los ajustes existentes.
+- [x] Verificar las pruebas relevantes, compilar 0.6.3, comprobar el instalador y dejar la app abierta con los ajustes existentes. Integridad y 32 archivos aprobados; interruptor comprobado en la app compilada, valor original restaurado y apertura normal sin depuración temporal.

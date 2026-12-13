@@ -34,4 +34,6 @@ Las pruebas no enviaron mensajes a servicios reales ni añadieron textos de ensa
 
 ## Entrega
 
-Ejecutable e instalador 0.6.3 en preparación. Pendiente la comprobación final del paquete, del interruptor en la app compilada y la apertura normal para probar.
+Ejecutable Windows x64 e instalador 0.6.3 terminados. Instalador de 1.081.911.441 bytes: CRC32 `b3e50f2f`, prueba de descompresión de sus 32 archivos aprobada. No contiene bases de datos personales ni extensiones. Huellas de ambos ejecutables en `SHA256SUMS-v0.6.3.txt`.
+
+El interruptor se comprobó desde la interfaz de la app compilada: encendido, apagado, persistencia al recargar y restauración del valor original (apagado). Se cerró la instancia de comprobación y se abrió normalmente el ejecutable 0.6.3, sin el puerto temporal de depuración, con Parakeet residente y la ventana principal visible. La instalación anterior no se actualizó ni se ejecutó el instalador: queda disponible para instalarlo manualmente. No se publicó esta versión en GitHub.

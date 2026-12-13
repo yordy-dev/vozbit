@@ -15,15 +15,17 @@ await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject
 let serial=0;const pending=new Map();
 socket.onmessage=({data})=>{const reply=JSON.parse(data),task=pending.get(reply.id);if(!task)return;pending.delete(reply.id);clearTimeout(task.timer);reply.error?task.reject(Error(reply.error.message)):task.resolve(reply.result);};
 const send=(method,params={})=>new Promise((resolve,reject)=>{const id=++serial;const timer=setTimeout(()=>{pending.delete(id);reject(Error('App test timed out'));},10000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});
-async function evaluate(expression){const result=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.text);return result.result.value;}
+async function evaluate(expression){const result=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text);return result.result.value;}
 const invoke=(name,args={})=>evaluate(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(name)},${JSON.stringify(args)})`);
 async function until(check){for(let i=0;i<100;i++){if(await check())return;await pause(50);}throw Error('The setting did not update');}
 const toggle='button[role="switch"][aria-label="Enviar con Enter"]';
+const openSettings='button[aria-label="Abrir Configuración"]';
+const homeReady=`!!window.__TAURI_INTERNALS__ && !!document.querySelector(${JSON.stringify(openSettings)})`;
 let original;
 try{
-  await until(()=>evaluate('!!window.__TAURI_INTERNALS__ && !!document.querySelector("button[aria-label=\"Abrir Configuración\"]")'));
+  await until(()=>evaluate(homeReady));
   original=(await invoke('settings_get')).send_enter_after_paste;assert.equal(typeof original,'boolean');
-  await evaluate('document.querySelector("button[aria-label=\"Abrir Configuración\"]").click()');
+  await evaluate(`document.querySelector(${JSON.stringify(openSettings)}).click()`);
   await until(()=>evaluate('!!document.querySelector(".vt-settings-sidebar")'));
   await evaluate('[...document.querySelectorAll(".vt-settings-sidebar button")].find(button=>button.textContent.includes("Texto y diccionario")).click()');
   await until(()=>evaluate(`!!document.querySelector(${JSON.stringify(toggle)})`));
@@ -34,8 +36,8 @@ try{
     await until(()=>evaluate(`document.querySelector(${JSON.stringify(toggle)}).getAttribute('aria-checked')===${JSON.stringify(String(expected))}`));
   }
   await evaluate('document.querySelector("button[aria-label=Volver]").click()');
-  await until(()=>evaluate('!!document.querySelector("button[aria-label=\"Abrir Configuración\"]")'));
-  await send('Page.reload');await until(()=>evaluate('!!window.__TAURI_INTERNALS__ && !!document.querySelector("button[aria-label=\"Abrir Configuración\"]")'));
+  await until(()=>evaluate(homeReady));
+  await send('Page.reload');await until(()=>evaluate(homeReady));
   assert.equal((await invoke('settings_get')).send_enter_after_paste,original);
   await writeFile(output,JSON.stringify({visible:true,on:true,off:true,persisted:true,restored:true,original},null,2));
   process.stdout.write('Packaged setting: visible, on/off, persisted and restored\n');
