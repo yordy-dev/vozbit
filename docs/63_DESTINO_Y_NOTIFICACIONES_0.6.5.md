@@ -28,4 +28,8 @@ Detalles del proveedor anterior: [identidad de notificaciones en Tauri](https://
 
 ## Entrega
 
-Pendiente la verificación final del instalador y la publicación de la actualización.
+Instalador Windows x64 verificado: 1.081.963.820 bytes, CRC32 `5ba27a6b` y descompresión correcta de sus 32 archivos, sin bases personales ni extensiones. La app compilada permite activar, desactivar y conservar el ajuste de Enter; la comprobación utilizó un perfil aislado.
+
+La 0.6.5 quedó abierta con los ajustes habituales, sin el puerto temporal de depuración. Su ejecutable coincide con el incluido en el instalador. `SHA256SUMS-v0.6.5.txt` contiene las huellas del instalador y de su ejecutable interno; el binario sin empaquetar de Tauri tiene un marcador interno diferente. No se ejecutó el instalador ni se borraron datos personales.
+
+Actualización: [Vozbit 0.6.5](https://github.com/yordy-dev/vozbit/releases/tag/v0.6.5).

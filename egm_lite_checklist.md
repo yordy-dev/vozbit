@@ -40,4 +40,4 @@ El usuario informa de pegado incorrecto al consultar otra app y volver a selecci
 - [x] Esperar al clic/Tab pendiente y refrescar el punto de inserción antes de congelar la entrega; comprobar cambios de intención y foco antes de cualquier pegado o Enter.
 - [x] Usar notificaciones WinRT con identidad e icono propios de Vozbit, sin recurrir a PowerShell ni depender de la carpeta del ejecutable.
 - [x] Reproducir los casos con chats y ventanas locales aisladas, texto largo, cierre del destino, cancelación y notificaciones; conservar diseño, historial y ajustes. 62 pruebas unitarias, 36 comprobaciones estáticas, cinco pruebas de escritorio y tres mutaciones seleccionadas aprobadas. Comprobación de este contexto, sin revisión independiente.
-- [ ] Compilar, verificar el paquete y publicar solo los cambios comprobados, con un registro breve de hallazgos y límites.
+- [x] Compilar y verificar el paquete y el ejecutable interno; dejar abierta la app con sus ajustes y registrar hallazgos y límites. Publicar únicamente después de confirmar los tamaños y las huellas de los archivos en GitHub.
