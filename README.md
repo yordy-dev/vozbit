@@ -32,7 +32,7 @@ Vozbit es una aplicación de dictado local para Windows. Convierte tu voz en tex
 
 ## Así se ve Vozbit
 
-Las siguientes capturas corresponden a 0.5.13. La versión 0.6.5 simplifica Inicio y Diccionario y reúne las opciones secundarias en Ajustes.
+Las siguientes capturas corresponden a 0.5.13. La versión 0.6.6 conserva el diseño que simplifica Inicio y Diccionario y reúne las opciones secundarias en Ajustes.
 
 | Inicio compacto | Historial local | Diccionario personal |
 | --- | --- | --- |
@@ -96,7 +96,7 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 ## Descargar y empezar
 
 1. Descarga la [versión más reciente](https://github.com/yordy-dev/vozbit/releases/latest).
-2. Ejecuta `Vozbit_0.6.5_x64-setup.exe`.
+2. Ejecuta `Vozbit_0.6.6_x64-setup.exe`.
 3. Abre Vozbit y completa el tutorial inicial.
 4. Elige el micrófono y el motor local en **Configuración**.
 5. Coloca el cursor en un campo de texto y pulsa `Ctrl + Shift + Space`.
@@ -105,11 +105,13 @@ En Ajustes puedes elegir **Sistema, Claro u Oscuro**, y personalizar el acento c
 > El instalador incluye los motores, los modelos locales y WebView2 para funcionar sin descargas adicionales durante la instalación. Por eso el archivo ocupa aproximadamente 1 GB.
 
 > [!WARNING]
-> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.6.5.txt`, incluido en la Release.
+> El instalador actual no tiene firma digital. Windows puede mostrar una advertencia de editor desconocido. Descárgalo únicamente desde este repositorio y compara su SHA-256 con `SHA256SUMS-v0.6.6.txt`, incluido en la Release.
 
 Los resultados medidos del procesamiento están en el [informe de 0.6.3](docs/61_PROCESAMIENTO_Y_ENTER_0.6.3.md). Son pruebas concretas, no una garantía de latencia o precisión para cualquier equipo.
 
 Los ajustes del destino del dictado y la identidad de las notificaciones se detallan en [la corrección de 0.6.5](docs/63_DESTINO_Y_NOTIFICACIONES_0.6.5.md).
+
+La corrección del aprendizaje está documentada en [la entrega de 0.6.6](docs/64_APRENDIZAJE_VERIFICADO_0.6.6.md).
 
 ## Requisitos y compatibilidad
 
@@ -124,7 +126,7 @@ Vozbit no ofrece actualmente versiones para macOS o Linux.
 
 Vozbit no requiere una cuenta. Whisper y Parakeet procesan el audio localmente. El historial guarda texto en el equipo y puede desactivarse; el modo privado tampoco conserva historial, aprendizaje ni el último audio para reprocesar.
 
-El aprendizaje de correcciones es opcional y completamente local. Después de entregar un dictado, Vozbit observa durante un máximo de 30 segundos únicamente ese mismo campo y detecta sustituciones claras de una palabra. La forma correcta se guarda en el diccionario y la variante reconocida se corrige en futuros dictados. No observa campos de contraseña ni utiliza servicios de IA para aprender.
+El aprendizaje de correcciones es opcional y completamente local. Después de entregar un dictado, Vozbit observa durante un máximo de 2 minutos únicamente ese mismo campo, incluso si corriges antes de que termine de arrancar el observador y detecta sustituciones claras de una palabra. La forma correcta se guarda en el diccionario y la variante reconocida se corrige en futuros dictados. No observa campos de contraseña ni utiliza servicios de IA para aprender. Corrige la palabra en el mismo campo donde se pegó el dictado y deja de escribir aproximadamente un segundo; el aviso confirma el guardado. Se detiene al iniciar otro dictado o al desactivar el aprendizaje. Los editores que no exponen el texto mediante accesibilidad no admiten aprendizaje automático.
 
 <details>
 <summary><strong>Desarrollo local</strong></summary>

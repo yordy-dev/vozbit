@@ -1,10 +1,13 @@
 $ErrorActionPreference = 'Stop'
+$MaxObservedText = 200000
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'correction-diff.ps1')
 
 function Stop-Observation([string]$reason) {
     if ($env:VOZBIT_LEARNING_TEST -eq '1') { [Console]::Error.WriteLine($reason) }
+    [Console]::Out.WriteLine((@{kind='status';code=$reason}|ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
     exit
 }
 
@@ -12,6 +15,7 @@ function Get-FieldPatterns($element) {
     $textPattern = $null
     $valuePattern = $null
     $legacyPattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern) -and $valuePattern.Current.IsReadOnly) { return $null }
     if (-not $element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
         if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$valuePattern)) {
             if ($valuePattern.Current.IsReadOnly) { return $null }
@@ -25,7 +29,7 @@ function Get-FieldPatterns($element) {
 }
 
 function Read-FieldText($patterns) {
-    if ($null -ne $patterns.Text) { return [string]$patterns.Text.DocumentRange.GetText(40001) }
+    if ($null -ne $patterns.Text) { return [string]$patterns.Text.DocumentRange.GetText($MaxObservedText + 1) }
     if ($null -ne $patterns.Value) { return [string]$patterns.Value.Current.Value }
     return [VozbitLearningWindowText]::Read($patterns.Legacy)
 }
@@ -39,7 +43,39 @@ function Get-CaretOffset($patterns) {
         [System.Windows.Automation.Text.TextPatternRangeEndpoint]::End,
         $ranges[0],
         [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
-    return $before.GetText(40001).Length
+    return $before.GetText($MaxObservedText + 1).Length
+}
+
+function Find-AnchoredTarget($request) {
+    $anchor = $request.anchor
+    $start = [int]$anchor.span_start
+    $length = [int]$anchor.span_length
+    $baseline = [string]$anchor.baseline
+    if ($baseline.Length -gt $MaxObservedText -or $start -lt 0 -or $length -lt 1 -or $start -gt $baseline.Length -or $length -gt $baseline.Length - $start) { return $null }
+    if ($baseline.Substring($start,$length) -cne [string]$request.text) { return $null }
+    $runtime = @($anchor.runtime_id) -join ','
+    if ([string]::IsNullOrWhiteSpace($runtime)) { return $null }
+    $roots = [System.Collections.Generic.List[object]]::new()
+    foreach ($handle in @([long]$anchor.focus,[long]$anchor.window) | Select-Object -Unique) {
+        try {
+            if ($handle -ne 0) { $roots.Add([System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$handle)) }
+        } catch { continue }
+    }
+    foreach ($root in $roots) {
+        $candidates = [System.Collections.Generic.List[object]]::new()
+        $candidates.Add($root)
+        foreach ($child in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)) { $candidates.Add($child) }
+        foreach ($candidate in $candidates) {
+            try {
+                if ($candidate.Current.ProcessId -ne $request.pid -or $candidate.Current.IsPassword -or -not $candidate.Current.IsEnabled) { continue }
+                if (($candidate.GetRuntimeId() -join ',') -cne $runtime) { continue }
+                $patterns = Get-FieldPatterns $candidate
+                if ($null -eq $patterns) { return $null }
+                return [pscustomobject]@{Element=$candidate;Patterns=$patterns;Baseline=$baseline;Span=[pscustomobject]@{Start=$start;Length=$length}}
+            } catch { continue }
+        }
+    }
+    return $null
 }
 
 function Get-ElementIdentity($element) {
@@ -57,6 +93,9 @@ function Get-ElementIdentity($element) {
 
 function Test-SameEditable($expected, $current) {
     if ($current.Runtime -ceq $expected.Runtime) { return $true }
+    # A retained delivery anchor identifies one exact editor. A different tab
+    # can have the same AutomationId and geometry; never learn its contents.
+    if ($null -ne $request.anchor) { return $false }
     if ($current.ControlType -ne $expected.ControlType) { return $false }
     if ($expected.AutomationId.Length -gt 0 -and $current.AutomationId -ceq $expected.AutomationId) { return $true }
     $centerX1 = $expected.Left + ($expected.Width / 2)
@@ -157,7 +196,7 @@ function Find-TargetElement([int]$targetPid, [string]$dictated) {
             if ($env:VOZBIT_LEARNING_TEST -eq '1') {
                 $script:targetDebug.Add("$($candidate.Current.ControlType.ProgrammaticName):$($candidateText.Length):$($candidateText | ConvertTo-Json -Compress)")
             }
-            if ($candidateText.Length -gt 40000) { continue }
+            if ($candidateText.Length -gt $MaxObservedText) { continue }
             $candidateSpan = @(Find-DictatedSpan $candidateText $dictated $null) |
                 Where-Object { $null -ne $_ } |
                 Select-Object -Last 1
@@ -261,7 +300,8 @@ public static class VozbitLearningWindowText {
 
     $target = $null
     for ($attempt = 0; $attempt -lt 15 -and $null -eq $target; $attempt++) {
-        $target = Find-TargetElement ([int]$request.pid) ([string]$request.text)
+        if ($null -ne $request.anchor) { $target = Find-AnchoredTarget $request }
+        else { $target = Find-TargetElement ([int]$request.pid) ([string]$request.text) }
         if ($null -eq $target) { Start-Sleep -Milliseconds 100 }
     }
     if ($null -eq $target) {
@@ -281,11 +321,15 @@ public static class VozbitLearningWindowText {
     }
     $dictated = $baseline.Substring($span.Start, $span.Length)
     if ($env:VOZBIT_LEARNING_TEST -eq '1') { [Console]::Error.WriteLine('ready') }
+    [Console]::Out.WriteLine((@{kind='status';code='ready'}|ConvertTo-Json -Compress))
+    [Console]::Out.Flush()
     $last = ''
     $stable = 0
     $focusMisses = 0
     $anchorMisses = 0
-    for ($tick = 0; $tick -lt 200; $tick++) {
+    $duration = if ($null -eq $request.duration_ms) { 120000 } else { [Math]::Min(120000,[Math]::Max(1000,[int]$request.duration_ms)) }
+    $observationTimer = [Diagnostics.Stopwatch]::StartNew()
+    while ($observationTimer.ElapsedMilliseconds -lt $duration) {
         Start-Sleep -Milliseconds 150
         if ($null -eq (Get-Process -Id $request.owner -ErrorAction SilentlyContinue)) { Stop-Observation 'owner-ended' }
         $currentElement = [System.Windows.Automation.AutomationElement]::FocusedElement
@@ -318,7 +362,7 @@ public static class VozbitLearningWindowText {
         $currentPatterns = Get-FieldPatterns $observedElement
         if ($null -eq $currentPatterns) { Stop-Observation 'changed-pattern' }
         $current = Read-FieldText $currentPatterns
-        if ($current.Length -gt 40000) { Stop-Observation 'field-too-large' }
+        if ($current.Length -gt $MaxObservedText) { Stop-Observation 'field-too-large' }
         $changed = Get-EditedDictatedText $baseline $span $current
         if ($null -eq $changed) {
             $anchorMisses++
@@ -342,5 +386,5 @@ public static class VozbitLearningWindowText {
     }
 } catch {
     if ($env:VOZBIT_LEARNING_TEST -eq '1') { [Console]::Error.WriteLine("exception: $($_.Exception.Message)") }
-    exit
+    Stop-Observation 'observer-error'
 }

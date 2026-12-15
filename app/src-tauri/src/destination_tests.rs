@@ -3,6 +3,123 @@ use serde_json::{json,Value};
 use std::{path::PathBuf,process::{Child,Command,Stdio},time::{Duration,Instant}};
 struct Fixture { path:PathBuf, child:Child, sequence:u32 }
 
+struct LearningFixture {app:tauri::App,profile:PathBuf,previous:Option<std::ffi::OsString>}
+impl LearningFixture{
+    fn new()->Self{
+        use tauri::Manager;
+    let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let profile=root.join(format!("analysis/learning-e2e-{}-{}",std::process::id(),input_intent::now_ms()));std::fs::create_dir_all(&profile).unwrap();
+    let previous=std::env::var_os("VOICETEXT_DATA_DIR");std::env::set_var("VOICETEXT_DATA_DIR",&profile);
+    let mut context=tauri::generate_context!();context.config_mut().app.windows.clear();
+    let app=tauri::Builder::default().any_thread().build(context).unwrap();let handle=app.handle().clone();
+    for name in ["observe-correction.ps1","correction-diff.ps1"]{
+        let resource=handle.path().resolve(format!("resources/{name}"),tauri::path::BaseDirectory::Resource).unwrap();
+        assert!(resource.starts_with(root.join("app/src-tauri/target")),"Test resources must stay under target");
+        std::fs::create_dir_all(resource.parent().unwrap()).unwrap();std::fs::copy(root.join("app/src-tauri/resources").join(name),resource).unwrap();
+    }
+    for(key,value)in[("learn_corrections","true"),("learning_consent_v048","true"),("private_mode","false")]{crate::storage::write_setting(&handle,key,value).unwrap();}
+    for(key,value)in[("learn_corrections","true"),("learning_consent_v048","true"),("private_mode","false")]{assert_eq!(crate::storage::read_setting(&handle,key).unwrap().as_deref(),Some(value));}
+    assert!(profile.join("voicetext.sqlite3").exists());
+        Self{app,profile,previous}
+    }
+}
+impl Drop for LearningFixture{fn drop(&mut self){crate::learning::stop();std::thread::sleep(Duration::from_millis(200));if let Some(value)=self.previous.take(){std::env::set_var("VOICETEXT_DATA_DIR",value);}else{std::env::remove_var("VOICETEXT_DATA_DIR");}}}
+
+#[test]
+#[ignore="Repeated real WinRT notifications after their sending threads exit; no keyboard or mouse"]
+fn learned_notifications_survive_successive_worker_apartments(){
+    let setup=LearningFixture::new();let handle=setup.app.handle().clone();
+    for index in 0..4{
+        let marker=format!("Prueba de avisos consecutivos {} {index}",input_intent::now_ms());let message=marker.clone();let app=handle.clone();
+        std::thread::spawn(move ||crate::notice::show(&app,&message)).join().unwrap();
+        let until=Instant::now()+Duration::from_secs(8);while !crate::notice::history_contains(&marker){assert!(Instant::now()<until,"Missing consecutive notification {index}");std::thread::sleep(Duration::from_millis(100));}
+    }
+}
+
+#[test]
+#[ignore="Checks that observer startup failure is reported; no keyboard, mouse or editable window"]
+fn unavailable_learning_field_is_reported_instead_of_silently_disappearing(){
+    use tauri::Listener;
+    use std::sync::{Arc,Mutex};
+    let setup=LearningFixture::new();let handle=setup.app.handle().clone();
+    let statuses=Arc::new(Mutex::new(Vec::new()));let received=statuses.clone();
+    handle.listen("learning://status",move |event|{println!("Observer status: {}",event.payload());received.lock().unwrap().push(event.payload().to_string());});
+    crate::learning::observe(&handle,std::process::id(),"palavra",Some(crate::learning::ObservationAnchor{window:0,focus:0,runtime_id:vec![0],baseline:"palavra".into(),span_start:0,span_length:7}));
+    let until=Instant::now()+Duration::from_secs(12);
+    while statuses.lock().unwrap().is_empty(){assert!(Instant::now()<until,"Missing observer failure status");std::thread::sleep(Duration::from_millis(50));}
+    assert!(statuses.lock().unwrap().iter().any(|status|status=="\"initial-target\""));
+}
+
+
+#[test]
+#[ignore="Real delivery, early edits, observer, SQLite aliases and update events in an isolated profile"]
+fn corrections_are_learned_after_real_paste_even_before_the_observer_is_ready(){
+    use tauri::Listener;
+    use std::sync::{Arc,atomic::{AtomicUsize,Ordering}};
+    let setup=LearningFixture::new();let handle=setup.app.handle().clone();let profile=&setup.profile;
+    let updates=Arc::new(AtomicUsize::new(0));let count=updates.clone();let event=handle.listen("learning://updated",move |_|{count.fetch_add(1,Ordering::SeqCst);});
+    let ready=Arc::new(AtomicUsize::new(0));let count=ready.clone();let status_event=handle.listen("learning://status",move |event|{println!("Learning observer: {}",event.payload());if event.payload()=="\"ready\""{count.fetch_add(1,Ordering::SeqCst);}});
+    let suffix: String=input_intent::now_ms().to_string().chars().map(|c|char::from(b'a'+c.to_digit(10).unwrap() as u8)).collect();
+    let learned_marker=format!("Vozprueba{suffix}");
+    let raw=format!("Prueba local: Vozpruev{suffix}, girosol, postgre y Rook. Esta correccion conserva el parrafo completo.");
+    let corrected=format!("Prueba local: {learned_marker}, girasoles, PostgreSQL y RUC. Esta corrección conserva el párrafo completo.");
+    let mut native=Fixture::native();let mut browser=Fixture::browser();
+    for kind in ["native","a","b"]{
+        let padding=if kind=="b"{"Este es un contexto extenso que debe conservarse al corregir una palabra. ".repeat(700)}else{String::new()};
+        let raw=format!("{padding}{raw}");let corrected=format!("{padding}{corrected}");
+        transcription::reset_cancel();
+        let fixture=if kind=="native"{&mut native}else{&mut browser};let page=if kind=="native"{"a"}else{kind};
+        fixture.command(json!({"operation":"focus","page":page,"value":""}));
+        std::thread::sleep(Duration::from_millis(200));
+        let tracker=delivery::TargetTracker::start();let target=tracker.freeze();
+        let status=delivery::deliver(Some(&tracker),target,&raw,false);assert!(status.sent,"{}",serde_json::to_string(&status).unwrap());
+        let actual=fixture.command(json!({"operation":"read"}));let written=if kind=="native"{actual[page].as_str()}else{actual[page]["value"].as_str()};assert_eq!(written,Some(raw.as_str()),"{}; {actual}",serde_json::to_string(&status).unwrap());
+        assert!(status.observation().is_some(),"The delivered field needs an original-text anchor");
+        println!("Anchored delivered field {kind}: {} UTF-16 units",raw.encode_utf16().count());
+        if kind=="native"{
+            let previous_ready=ready.load(Ordering::SeqCst);
+            fixture.command(json!({"operation":"focus","page":"b","value":corrected}));
+            crate::learning::observe(&handle,delivery::process_id(status.actual_target()).unwrap(),&raw,status.observation());
+            let until=Instant::now()+Duration::from_secs(8);while ready.load(Ordering::SeqCst)==previous_ready{assert!(Instant::now()<until,"Observer readiness missing");std::thread::sleep(Duration::from_millis(50));}
+            std::thread::sleep(Duration::from_millis(1300));
+            assert_eq!(crate::storage::apply_dictionary(&handle,&raw).unwrap().text,raw,"An edit in another field must not be learned");
+            crate::learning::stop();std::thread::sleep(Duration::from_millis(200));
+        }
+        // Edit first, launch second: this is exactly the old startup race.
+        fixture.command(json!({"operation":"focus","page":page,"value":corrected}));
+        let previous=updates.load(Ordering::SeqCst);
+        crate::learning::observe(&handle,delivery::process_id(status.actual_target()).unwrap(),&raw,status.observation());
+        let until=Instant::now()+Duration::from_secs(12);
+        loop{
+            let preview=crate::storage::apply_dictionary(&handle,&raw).unwrap();
+            if preview.text==corrected&&updates.load(Ordering::SeqCst)>previous{break;}
+            assert!(Instant::now()<until,"No saved correction/update event for {kind}");std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("Saved correction and update event: {kind}");
+        let words=tauri::async_runtime::block_on(crate::storage::dictionary_list(handle.clone())).unwrap();
+        let words=serde_json::to_value(words).unwrap();assert!(words.as_array().unwrap().iter().any(|word|word["replacement"]=="girasoles"));
+        println!("Dictionary list: {kind}");
+        assert!(crate::notice::history_contains(&learned_marker),"Windows must receive the learned-word notification");
+        println!("Windows notification: {kind}");
+        crate::learning::stop();std::thread::sleep(Duration::from_millis(200));
+    }
+    let late_raw=format!("Prueba tardía: Lazer{suffix} sigue aquí.");let late_corrected=format!("Prueba tardía: Laser{suffix} sigue aquí.");
+    native.command(json!({"operation":"focus","page":"a","value":""}));
+    let tracker=delivery::TargetTracker::start();let target=tracker.freeze();let status=delivery::deliver(Some(&tracker),target,&late_raw,false);assert!(status.sent&&status.verified);
+    let previous_ready=ready.load(Ordering::SeqCst);crate::learning::observe(&handle,delivery::process_id(status.actual_target()).unwrap(),&late_raw,status.observation());
+    let until=Instant::now()+Duration::from_secs(8);while ready.load(Ordering::SeqCst)==previous_ready{assert!(Instant::now()<until);std::thread::sleep(Duration::from_millis(50));}
+    std::thread::sleep(Duration::from_secs(32));native.command(json!({"operation":"focus","page":"a","value":late_corrected}));
+    let until=Instant::now()+Duration::from_secs(8);while crate::storage::apply_dictionary(&handle,&late_raw).unwrap().text!=late_corrected{assert!(Instant::now()<until,"Late correction missing");std::thread::sleep(Duration::from_millis(100));}
+    crate::learning::stop();std::thread::sleep(Duration::from_millis(200));
+    for(key,value)in[("private_mode","true"),("learn_corrections","false")]{
+        crate::storage::write_setting(&handle,key,value).unwrap();let before=ready.load(Ordering::SeqCst);
+        crate::learning::observe(&handle,delivery::process_id(status.actual_target()).unwrap(),&late_raw,status.observation());std::thread::sleep(Duration::from_millis(500));assert_eq!(before,ready.load(Ordering::SeqCst));
+        crate::storage::write_setting(&handle,key,if key=="private_mode"{"false"}else{"true"}).unwrap();
+    }
+    handle.unlisten(event);handle.unlisten(status_event);
+    std::fs::write(profile.join("results.json"),"{\"native\":true,\"textarea\":true,\"contenteditable\":true,\"immediate\":true,\"database\":true,\"future_correction\":true,\"event\":true}").unwrap();
+}
+
 #[test]
 #[ignore="Verifies a password choice cannot redirect the dictation to the preceding chat"]
 fn a_protected_field_never_falls_back_to_the_previous_chat(){

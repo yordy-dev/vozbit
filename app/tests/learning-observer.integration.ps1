@@ -1,3 +1,4 @@
+param([switch]$ImmediateEdit)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -76,6 +77,7 @@ $form.Add_Shown({
     $targetInfo.FileName = (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')
     $targetInfo.Arguments = "-NoProfile -STA -EncodedCommand $encoded"
     $targetInfo.UseShellExecute = $false
+    $targetInfo.CreateNoWindow = $true
     $targetInfo.EnvironmentVariables['VOZBIT_TEST_INITIAL'] = $initial
     $targetInfo.EnvironmentVariables['VOZBIT_TEST_MARKER'] = $marker
     $target = [Diagnostics.Process]::Start($targetInfo)
@@ -117,8 +119,13 @@ $form.Add_Shown({
         owner = $PID
         text = $initial
         selection = $false
+        anchor = @{window=$formHandle.ToInt64();focus=$boxHandle.ToInt64();runtime_id=@($testField.GetRuntimeId());baseline=$initial;span_start=0;span_length=$initial.Length}
     } | ConvertTo-Json -Compress))
     $observer.StandardInput.Close()
+
+    if ($ImmediateEdit) {
+        [void][VozbitLearningNative]::SetWindowText($boxHandle, $corrected)
+    }
 
     $readyTask = $observer.StandardError.ReadLineAsync()
     if (-not $readyTask.Wait(6000) -or $readyTask.Result -cne 'ready') {
@@ -138,6 +145,7 @@ $form.Add_Shown({
         $line = $task.Result
         if (-not [string]::IsNullOrWhiteSpace($line)) {
             $batch = $line | ConvertFrom-Json
+            if ($batch.kind -eq 'status') { $task = $observer.StandardOutput.ReadLineAsync(); continue }
             if ([string]$batch.original -cne $initial -or [string]$batch.edited -cne $corrected) {
                 throw "El lote no conservó los textos original y corregido"
             }
@@ -148,7 +156,7 @@ $form.Add_Shown({
         $task = $observer.StandardOutput.ReadLineAsync()
     }
     $actualJson = $actual | ConvertTo-Json -Compress
-    if ($actual.Count -lt $expected.Count -and -not $observer.HasExited) {
+    if (-not $observer.HasExited) {
         $observer.Kill()
         $observer.WaitForExit()
     }

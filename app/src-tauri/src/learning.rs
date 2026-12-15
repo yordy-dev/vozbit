@@ -1,6 +1,6 @@
 use crate::storage;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path,PathBuf};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -11,22 +11,41 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
-const OBSERVE_SHA256: &str = "529435d8ee64b1cd5e02d997e3694e94942b60b5ef79d17ed917d55c70acaabb";
+const OBSERVE_SHA256: &str = "3c88a331dd86c3659a643eacc12310638d0f1ba951c08214e9635dff50a97ec7";
 const DIFF_SHA256: &str = "8b00158683e9749e51619e263bed62f4aa4d954bebd6701b80f64921c17f5cd4";
-const OBSERVATION_LIMIT: Duration = Duration::from_secs(30);
+const OBSERVATION_LIMIT: Duration = Duration::from_secs(120);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+// Windows PowerShell 5 cannot resolve $PSScriptRoot through a verbatim path.
+// Keep the verified file, but use its DOS/UNC spelling when launching the shell.
+fn shell_script_path(path:&Path)->PathBuf{
+    let text=path.to_string_lossy();
+    if let Some(unc)=text.strip_prefix(r"\\?\UNC\"){return PathBuf::from(format!(r"\\{unc}"));}
+    if let Some(drive)=text.strip_prefix(r"\\?\"){
+        if drive.as_bytes().get(1)==Some(&b':'){return PathBuf::from(drive);}
+    }
+    path.to_path_buf()
+}
+#[derive(Clone,serde::Serialize)]
+pub(crate) struct ObservationAnchor {
+    pub window:usize,
+    pub focus:usize,
+    pub runtime_id:Vec<i32>,
+    pub baseline:String,
+    pub span_start:usize,
+    pub span_length:usize,
+}
 pub fn stop() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
-pub fn observe(app: &AppHandle, pid: u32, text: &str) {
-    launch(app, pid, text, false);
+pub fn observe(app: &AppHandle, pid: u32, text: &str, anchor:Option<ObservationAnchor>) {
+    launch(app, pid, text, false, anchor);
 }
 pub fn selected_word(app: &AppHandle) {
     if let Some(pid) = crate::delivery::process_id(crate::delivery::capture_target()) {
-        launch(app, pid, "", true);
+        launch(app, pid, "", true, None);
     }
 }
-fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
+fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool,anchor:Option<ObservationAnchor>) {
     stop();
     if storage::read_setting(app, "private_mode")
         .ok()
@@ -54,26 +73,32 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
     let app = app.clone();
     let text = text.to_string();
     std::thread::spawn(move || {
+        #[cfg(test)] eprintln!("Learning worker start: pid={pid}, selection={selection}");
         let Ok(path) = app.path().resolve(
             "resources/observe-correction.ps1",
             tauri::path::BaseDirectory::Resource,
         ) else {
+            observer_status(&app,"resource-path");
             return;
         };
         let diff = path.with_file_name("correction-diff.ps1");
+        #[cfg(test)] eprintln!("Learning resources: {}",path.display());
         let resources_ok = crate::transcription::sha256(&path).ok().as_deref()
             == Some(OBSERVE_SHA256)
             && crate::transcription::sha256(&diff).ok().as_deref() == Some(DIFF_SHA256);
+        #[cfg(test)] eprintln!("Learning integrity: {resources_ok}");
         if !resources_ok {
             crate::notice::show(&app,"El aprendizaje se desactivó porque sus recursos no pasaron la comprobación de integridad.");
             return;
         }
         let Some(system_root) = std::env::var_os("SystemRoot") else {
+            observer_status(&app,"runtime-missing");
             return;
         };
         let powershell =
             PathBuf::from(system_root).join("System32/WindowsPowerShell/v1.0/powershell.exe");
         if !powershell.is_file() {
+            observer_status(&app,"runtime-missing");
             return;
         }
         let Ok(mut child) = Command::new(powershell)
@@ -84,21 +109,24 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
                 "Bypass",
                 "-File",
             ])
-            .arg(path)
+            .arg(shell_script_path(&path))
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if cfg!(test){Stdio::inherit()}else{Stdio::null()})
             .spawn()
         else {
+            #[cfg(test)] eprintln!("Learning worker spawn failed");
+            observer_status(&app,"observer-start");
             return;
         };
+        #[cfg(test)] eprintln!("Learning child: {}",child.id());
         if let Some(mut input) = child.stdin.take() {
-            let _ = writeln!(
+            if writeln!(
                 input,
                 "{}",
-                serde_json::json!({"pid":pid,"owner":std::process::id(),"text":text,"selection":selection})
-            );
+                serde_json::json!({"pid":pid,"owner":std::process::id(),"text":text,"selection":selection,"anchor":anchor,"duration_ms":OBSERVATION_LIMIT.as_millis()})
+            ).is_err(){let _=child.kill();let _=child.wait();observer_status(&app,"observer-start");return;}
         }
         let Some(output) = child.stdout.take() else {
             let _ = child.kill();
@@ -110,6 +138,7 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
             for line in BufReader::new(output).lines() {
                 match line {
                     Ok(line) => {
+                        #[cfg(test)] eprintln!("Learning output: {} bytes",line.len());
                         if sender.send(line).is_err() {
                             break;
                         }
@@ -120,8 +149,12 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
         });
         let started = Instant::now();
         let mut observed = 0_usize;
+        let mut saw_status=false;
         loop {
+            if GENERATION.load(Ordering::Relaxed)!=generation{let _=child.kill();let _=child.wait();let _=reader.join();return;}
             while let Ok(line) = receiver.try_recv() {
+                if GENERATION.load(Ordering::Relaxed)!=generation{break;}
+                saw_status|=serde_json::from_str::<ObserverStatus>(&line).is_ok();
                 if observed < 20 {
                     observed += apply_observation(&app, &line, selection);
                 }
@@ -148,6 +181,8 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
         let _ = child.wait();
         let _ = reader.join();
         while let Ok(line) = receiver.try_recv() {
+            if GENERATION.load(Ordering::Relaxed)!=generation{return;}
+            saw_status|=serde_json::from_str::<ObserverStatus>(&line).is_ok();
             if observed < 20 {
                 observed += apply_observation(&app, &line, selection);
             }
@@ -158,6 +193,7 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool) {
                 "No se pudo leer la selección. Agrégala desde Diccionario.",
             );
         }
+        if !selection&&!saw_status&&observed==0{crate::notice::show(&app,"No se pudo iniciar el observador de correcciones. La palabra no se guardó; puedes añadirla en Diccionario.");}
     });
 }
 #[derive(Clone, serde::Deserialize)]
@@ -178,6 +214,12 @@ struct ObservationBatch {
 }
 
 fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
+    if let Ok(status)=serde_json::from_str::<ObserverStatus>(line){
+        if status.kind=="status" {
+            observer_status(app,&status.code);
+            return 0;
+        }
+    }
     if selection {
         let Ok(candidate) = serde_json::from_str::<Candidate>(line) else {
             return 0;
@@ -206,9 +248,9 @@ fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
     let mut reviewed = 0;
     for candidate in batch.candidates.iter().take(20) {
         if locally_learnable(candidate) {
-            if storage::save_auto_learned_word(app, &candidate.term, &candidate.replacement).is_ok()
-            {
-                learned.push(candidate.replacement.clone());
+            match storage::save_auto_learned_word(app, &candidate.term, &candidate.replacement){
+                Ok(())=>learned.push(candidate.replacement.clone()),
+                Err(_)=>crate::notice::show(app,"Se detectó una corrección, pero no se pudo guardar. Revisa si la palabra está desactivada en Diccionario."),
             }
         } else {
             let _ =
@@ -242,6 +284,22 @@ fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
     reviewed
 }
 
+#[derive(serde::Deserialize)]
+struct ObserverStatus{kind:String,code:String}
+fn observer_status(app:&AppHandle,code:&str){
+    let _=app.emit("learning://status",code);
+    if let Some(message)=observer_failure(code){crate::notice::show(app,message);}
+}
+fn observer_failure(code:&str)->Option<&'static str>{
+    match code{
+        "initial-target"|"initial-pattern"|"changed-pattern"|"unavailable-editable"|"changed-anchors"=>Some("No se pudo seguir este campo para aprender correcciones. La palabra no se guardó; puedes añadirla en Diccionario."),
+        "field-too-large"=>Some("Este campo es demasiado extenso para el aprendizaje automático. La palabra no se guardó."),
+        "observer-error"=>Some("El observador de correcciones falló. La palabra no se guardó; puedes añadirla en Diccionario."),
+        "resource-path"|"runtime-missing"|"observer-start"=>Some("No se pudo iniciar el observador de correcciones. La palabra no se guardó; puedes añadirla en Diccionario."),
+        _=>None,
+    }
+}
+
 fn locally_learnable(candidate: &Candidate) -> bool {
     let valid = |value: &str| {
         (2..=64).contains(&value.chars().count())
@@ -261,7 +319,13 @@ fn locally_learnable(candidate: &Candidate) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{locally_learnable, Candidate};
+    use super::{locally_learnable, shell_script_path, Candidate};
+    use std::path::Path;
+
+    #[test]
+    fn powershell_receives_usable_drive_and_unc_paths(){
+        for(input,expected)in[(r"\\?\C:\Usuarios\José\Mi app\observe.ps1",r"C:\Usuarios\José\Mi app\observe.ps1"),(r"\\?\UNC\servidor\recurso\observe.ps1",r"\\servidor\recurso\observe.ps1"),(r"C:\app\observe.ps1",r"C:\app\observe.ps1"),(r"\\?\Volume{123}\observe.ps1",r"\\?\Volume{123}\observe.ps1")]{assert_eq!(shell_script_path(Path::new(input)),Path::new(expected));}
+    }
 
     fn candidate(term: &str, replacement: &str) -> Candidate {
         Candidate {

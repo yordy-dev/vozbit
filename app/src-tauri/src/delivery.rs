@@ -325,25 +325,22 @@ fn writable_element(element:&IUIAutomationElement)->bool{
     }
 }
 
-fn element_id(element: &IUIAutomationElement, pid: u32) -> Option<u64> {
-        let array = unsafe { element.GetRuntimeId().ok()? };
-        let result = (|| {
-            let first = unsafe { SafeArrayGetLBound(array, 1).ok()? };
-            let last = unsafe { SafeArrayGetUBound(array, 1).ok()? };
-            if last < first || last - first > 64 {
-                return None;
-            }
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            pid.hash(&mut hasher);
-            for index in first..=last {
-                let mut value = 0_i32;
-                unsafe { SafeArrayGetElement(array, &index, &mut value as *mut _ as *mut _).ok()? };
-                value.hash(&mut hasher);
-            }
-            Some(hasher.finish())
-        })();
-        let _ = unsafe { SafeArrayDestroy(array) };
-        result
+fn raw_runtime_id(element:&IUIAutomationElement)->Option<Vec<i32>> {
+    let array=unsafe{element.GetRuntimeId().ok()?};
+    let result=(||{
+        let first=unsafe{SafeArrayGetLBound(array,1).ok()?};
+        let last=unsafe{SafeArrayGetUBound(array,1).ok()?};
+        if last<first || last-first>64{return None;}
+        let mut values=Vec::new();
+        for index in first..=last{let mut value=0i32;unsafe{SafeArrayGetElement(array,&index,&mut value as *mut _ as *mut _).ok()?};values.push(value);}
+        Some(values)
+    })();
+    let _=unsafe{SafeArrayDestroy(array)};result
+}
+fn element_id(element:&IUIAutomationElement,pid:u32)->Option<u64>{
+    let mut hasher=std::collections::hash_map::DefaultHasher::new();pid.hash(&mut hasher);
+    for value in raw_runtime_id(element)?{value.hash(&mut hasher);}
+    Some(hasher.finish())
 }
 
 fn element_contains(element: &IUIAutomationElement, text: &str) -> Option<bool> {
@@ -597,6 +594,7 @@ enum TrackerCommand {
     End,
     Unchanged { target:DeliveryTarget, reply:mpsc::SyncSender<bool> },
     Expected { target:DeliveryTarget,text:String,reply:mpsc::SyncSender<Option<String>> },
+    Observation { target:DeliveryTarget,text:String,reply:mpsc::SyncSender<Option<crate::learning::ObservationAnchor>> },
     Contains {
         target: DeliveryTarget,
         text: String,
@@ -694,6 +692,14 @@ impl TrackingSession {
     fn contains(&self,target:DeliveryTarget,text:&str) -> Option<bool> {
         self.frozen_anchor.as_ref().filter(|a| a.target == target).and_then(|a| element_contains(&a.element,text))
     }
+    fn observation(&self,target:DeliveryTarget,text:&str)->Option<crate::learning::ObservationAnchor>{
+        let anchor=self.frozen_anchor.as_ref().filter(|anchor|anchor.target==target)?;
+        let baseline=self.expected(target,text)?;
+        let span_length=text.encode_utf16().count();
+        let span_start=if let Some((start,_))=anchor.edit_selection{start as usize}
+            else if baseline==text{0}else{anchor.logical_selection.as_ref()?.prefix.encode_utf16().count()};
+        Some(crate::learning::ObservationAnchor{window:target.hwnd,focus:target.focus,runtime_id:raw_runtime_id(&anchor.element)?,baseline,span_start,span_length})
+    }
     fn expected(&self,target:DeliveryTarget,text:&str)->Option<String>{
         let anchor=self.frozen_anchor.as_ref().filter(|anchor|anchor.target==target)?;
         if let Some((start,end))=anchor.edit_selection{return expected_replacement(&native_text(target)?,start,end,text);}
@@ -728,6 +734,7 @@ impl TargetTracker {
                         Ok(TrackerCommand::End)=>{session.active=false;session.frozen_anchor=None;}
                         Ok(TrackerCommand::Unchanged {target,reply})=>{let _=reply.send(session.unchanged(target));}
                         Ok(TrackerCommand::Expected {target,text,reply})=>{let _=reply.send(session.expected(target,&text));}
+                        Ok(TrackerCommand::Observation {target,text,reply})=>{let _=reply.send(session.observation(target,&text));}
                         Ok(TrackerCommand::Contains { target, text, reply }) => {
                             let _ = reply.send(session.contains(target, &text));
                         }
@@ -806,6 +813,11 @@ impl TargetTracker {
         let(reply,result)=mpsc::sync_channel(1);
         self.0.commands.send(TrackerCommand::Unchanged {target,reply}).is_ok()&&result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
     }
+    fn observation(&self,target:DeliveryTarget,text:&str)->Option<crate::learning::ObservationAnchor>{
+        let(reply,result)=mpsc::sync_channel(1);
+        self.0.commands.send(TrackerCommand::Observation {target,text:text.into(),reply}).ok()?;
+        result.recv_timeout(Duration::from_secs(2)).ok().flatten()
+    }
     fn expected(&self,target:DeliveryTarget,text:&str)->Option<String>{
         let(reply,result)=mpsc::sync_channel(1);
         self.0.commands.send(TrackerCommand::Expected {target,text:text.into(),reply}).ok()?;
@@ -868,14 +880,20 @@ pub struct DeliveryStatus {
     enter_revision: Option<u64>,
     #[serde(skip)]
     actual_target: Option<DeliveryTarget>,
+    #[serde(skip)]
+    observation: Option<crate::learning::ObservationAnchor>,
     pub(crate) reason: Option<String>,
     pub(crate) code: Option<String>,
 }
 
-impl DeliveryStatus { pub(crate) fn actual_target(&self)->Option<DeliveryTarget>{self.actual_target} }
+impl DeliveryStatus {
+    pub(crate) fn actual_target(&self)->Option<DeliveryTarget>{self.actual_target}
+    pub(crate) fn observation(&self)->Option<crate::learning::ObservationAnchor>{self.observation.clone()}
+    fn with_observation(mut self,observation:Option<crate::learning::ObservationAnchor>)->Self{self.observation=observation;self}
+}
 
 fn unconfirmed(target:DeliveryTarget,reason:&str)->DeliveryStatus{
-    DeliveryStatus{sent:true,verified:false,enter_sent:false,enter_revision:None,actual_target:Some(target),code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some(reason.into())}
+    DeliveryStatus{sent:true,verified:false,enter_sent:false,enter_revision:None,actual_target:Some(target),observation:None,code:Some("DELIVERY_UNCONFIRMED".into()),reason:Some(reason.into())}
 }
 
 pub fn skipped() -> DeliveryStatus {
@@ -885,6 +903,7 @@ pub fn skipped() -> DeliveryStatus {
         enter_sent: false,
         enter_revision: None,
         actual_target: None,
+        observation: None,
         reason: None,
         code: None,
     }
@@ -923,6 +942,7 @@ fn manual(code: &str, reason: &str) -> DeliveryStatus {
         enter_sent: false,
         enter_revision: None,
         actual_target: None,
+        observation: None,
         reason: Some(reason.into()),
         code: Some(code.into()),
     }
@@ -1199,6 +1219,7 @@ fn deliver_once(
         return manual("TARGET_FOCUS_CHANGED","El campo cambió antes del pegado; el dictado sigue disponible en Vozbit");
     }
     let expected=tracker.expected(target,text);
+    let observation=tracker.observation(target,text);
     let events = [
         key_event(VK_CONTROL, false),
         key_event(VK_V, false),
@@ -1227,7 +1248,7 @@ fn deliver_once(
         } else {
             // A timeout does not prove the destination will never handle WM_PASTE.
             clipboard.keep_payload();
-            return unconfirmed(target,"El editor no confirmó el pegado a tiempo. El dictado sigue en Inicio y en el portapapeles; comprueba el destino antes de volver a pegar");
+            return unconfirmed(target,"El editor no confirmó el pegado a tiempo. El dictado sigue en Inicio y en el portapapeles; comprueba el destino antes de volver a pegar").with_observation(observation);
         }
     } else {
         unsafe {
@@ -1243,7 +1264,7 @@ fn deliver_once(
             let release=[key_event(VK_V,true),key_event(VK_CONTROL,true)];
             unsafe{SendInput(release.len() as u32,release.as_ptr(),std::mem::size_of::<INPUT>() as i32);}
             clipboard.keep_payload();
-            return unconfirmed(target,"Windows aceptó solo parte de las teclas. No se repitió el envío; el texto sigue en Inicio y en el portapapeles");
+            return unconfirmed(target,"Windows aceptó solo parte de las teclas. No se repitió el envío; el texto sigue en Inicio y en el portapapeles").with_observation(observation);
         }
         return manual("INPUT_REJECTED", "Windows no aceptó todas las teclas. El texto sigue disponible para copia manual; un destino elevado puede bloquear el envío");
     }
@@ -1263,13 +1284,14 @@ fn deliver_once(
     // Until confirmed, a delayed editor might still read this payload.
     if !verified{clipboard.keep_payload();}
     let warning = clipboard.restore().err();
-    if !verified{return unconfirmed(target,"No se pudo confirmar el pegado. El dictado queda en Inicio y en el portapapeles; comprueba el campo antes de volver a pegar");}
+    if !verified{return unconfirmed(target,"No se pudo confirmar el pegado. El dictado queda en Inicio y en el portapapeles; comprueba el campo antes de volver a pegar").with_observation(observation);}
     DeliveryStatus {
         sent: true,
         verified,
         enter_sent: false,
         enter_revision: Some(enter_revision),
         actual_target: Some(target),
+        observation,
         code: warning.as_ref().map(|_| "CLIPBOARD_RESTORE".into()),
         reason: warning,
     }

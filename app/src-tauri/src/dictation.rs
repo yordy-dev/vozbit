@@ -566,7 +566,7 @@ pub async fn dictation_stop(
                     // of suppressing learning on a false-negative delivery acknowledgement.
                     let delivery_target=status.actual_target();
                     if let Some(pid) = delivery::process_id(delivery_target) {
-                        crate::learning::observe(&worker_app, pid, &delivered_text);
+                        crate::learning::observe(&worker_app, pid, &delivered_text,status.observation());
                     }
                     status
                 } else {

@@ -41,3 +41,12 @@ El usuario informa de pegado incorrecto al consultar otra app y volver a selecci
 - [x] Usar notificaciones WinRT con identidad e icono propios de Vozbit, sin recurrir a PowerShell ni depender de la carpeta del ejecutable.
 - [x] Reproducir los casos con chats y ventanas locales aisladas, texto largo, cierre del destino, cancelación y notificaciones; conservar diseño, historial y ajustes. 62 pruebas unitarias, 36 comprobaciones estáticas, cinco pruebas de escritorio y tres mutaciones seleccionadas aprobadas. Comprobación de este contexto, sin revisión independiente.
 - [x] Compilar y verificar el paquete y el ejecutable interno; dejar abierta la app con sus ajustes y registrar hallazgos y límites. Publicar únicamente después de confirmar los tamaños y las huellas de los archivos en GitHub.
+
+## Aprendizaje automático 0.6.6 — corrección autorizada
+
+Reproducido: la prueba normal detecta seis correcciones; la edición inmediata falla con `initial-target` porque ya no existe el texto original cuando arranca PowerShell. Ajustes del usuario activados y firmas correctas. El usuario autoriza corregir y probar; revisión en este contexto, sin agentes.
+
+- [x] Conservar antes del pegado la identidad exacta del campo y la ubicación del fragmento, para observarlo aunque se haya corregido antes de arrancar el proceso.
+- [x] Evitar barridos ambiguos de toda la ventana cuando hay un campo identificado, y comunicar los fallos de observación o guardado.
+- [x] Comprobar detección inmediata y tardía, varias correcciones, chats y editores nativos; verificar alias persistido, evento de actualización y notificación.
+- [ ] Compilar la versión corregida, verificar su paquete y dejarla lista para probar sin alterar datos personales.

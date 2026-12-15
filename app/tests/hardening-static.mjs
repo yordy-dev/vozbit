@@ -27,8 +27,8 @@ assert(files["src-tauri/src/delivery.rs"].includes("UIA_DocumentControlTypeId"),
 assert(files["src-tauri/src/delivery.rs"].includes("FocusVerification::Matched => return Ok(())"), "UI Automation no tiene prioridad sobre señales efímeras");
 assert(files["src-tauri/src/delivery.rs"].includes("code: Option<String>"), "Faltan códigos estables de entrega");
 assert(files["src-tauri/src/dictation.rs"].includes("request_shutdown"), "Falta limpieza de sesión al salir");
-assert(files["src-tauri/src/learning.rs"].includes("OBSERVATION_LIMIT: Duration = Duration::from_secs(30)"), "La observación no coincide con los 30 segundos documentados");
-assert(files["src-tauri/src/dictation.rs"].includes("crate::learning::observe(&worker_app, pid, &delivered_text)") && !files["src-tauri/src/dictation.rs"].includes("if status.sent {\n                        if let Some(pid)"), "El aprendizaje todavía depende de una confirmación visual que puede fallar en Chromium");
+assert(files["src-tauri/src/learning.rs"].includes("OBSERVATION_LIMIT: Duration = Duration::from_secs(120)"), "La observación no coincide con los dos minutos documentados");
+assert(files["src-tauri/src/dictation.rs"].includes("crate::learning::observe(&worker_app, pid, &delivered_text,status.observation())") && !files["src-tauri/src/dictation.rs"].includes("if status.sent {\n                        if let Some(pid)"), "El aprendizaje todavía depende de una confirmación visual que puede fallar en Chromium");
 assert(files["src-tauri/src/learning.rs"].includes("OBSERVE_SHA256") && files["src-tauri/src/learning.rs"].includes("DIFF_SHA256"), "Los scripts de aprendizaje no verifican integridad");
 assert(files["src-tauri/src/storage.rs"].includes("private_mode"), "Falta modo privado en almacenamiento");
 assert(files["src-tauri/src/storage.rs"].includes("PRAGMA quick_check(1)"), "Falta comprobación de la base local");

@@ -1,7 +1,7 @@
 use std::{path::{Path,PathBuf},sync::OnceLock};
 use tauri::{AppHandle,Manager};
 use windows::{core::{HSTRING,PCWSTR},Data::Xml::Dom::XmlDocument,UI::Notifications::{ToastNotification,ToastNotificationManager}};
-use windows::Win32::{System::WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED},UI::Shell::SetCurrentProcessExplicitAppUserModelID};
+use windows::Win32::{System::{Com::CoIncrementMTAUsage,WinRT::{RoInitialize,RoUninitialize,RO_INIT_MULTITHREADED}},UI::Shell::SetCurrentProcessExplicitAppUserModelID};
 use windows_sys::Win32::System::Registry::{RegCreateKeyW,RegSetValueExW,RegCloseKey,HKEY,HKEY_CURRENT_USER,REG_SZ};
 
 pub(crate) const APP_ID:&str="com.voicetext.local";
@@ -42,8 +42,14 @@ fn toast_xml(message:&str,icon:&Path)->Result<String,String>{
     Ok(format!("<toast><visual><binding template=\"ToastGeneric\"><image placement=\"appLogoOverride\" src=\"{}\"/><text>Vozbit</text><text>{}</text></binding></visual></toast>",escape_xml(uri.as_str()),escape_xml(message)))
 }
 struct Runtime(bool);
+// WinRT caches agile activation factories process-wide. Keep their MTA alive
+// when a short-lived dictation/learning worker finishes its last notification.
+static MTA_ALIVE:OnceLock<Result<(),String>>=OnceLock::new();
 impl Runtime{
-    fn initialize()->Result<Self,String>{match unsafe{RoInitialize(RO_INIT_MULTITHREADED)}{Ok(())=>Ok(Self(true)),Err(error) if error.code().0 as u32==0x80010106=>Ok(Self(false)),Err(error)=>Err(error.to_string())}}
+    fn initialize()->Result<Self,String>{
+        MTA_ALIVE.get_or_init(||unsafe{CoIncrementMTAUsage()}.map(|_|()).map_err(|error|error.to_string())).clone()?;
+        match unsafe{RoInitialize(RO_INIT_MULTITHREADED)}{Ok(())=>Ok(Self(true)),Err(error) if error.code().0 as u32==0x80010106=>Ok(Self(false)),Err(error)=>Err(error.to_string())}
+    }
 }
 impl Drop for Runtime{fn drop(&mut self){if self.0{unsafe{RoUninitialize();}}}}
 fn create_toast(message:&str,icon:&Path)->Result<ToastNotification,String>{
@@ -59,6 +65,22 @@ fn send(message:&str,icon:&Path)->Result<(),String>{
 }
 pub fn show(app:&AppHandle,message:&str){
     if let Err(error)=initialize(app).and_then(|icon|send(message,&icon)){eprintln!("No se pudo mostrar la notificación de Vozbit: {error}");}
+}
+
+#[cfg(test)]
+pub(crate) fn history_contains(fragment:&str)->bool{
+    let fragment=fragment.to_owned();let(sender,receiver)=std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move ||{let _=sender.send(history_contains_in_mta(&fragment));});
+    receiver.recv_timeout(std::time::Duration::from_secs(8)).unwrap_or(false)
+}
+#[cfg(test)]
+fn history_contains_in_mta(fragment:&str)->bool{
+    let Ok(_runtime)=Runtime::initialize()else{return false;};
+    (||->windows::core::Result<bool>{
+        let items=ToastNotificationManager::History()?.GetHistoryWithId(&HSTRING::from(APP_ID))?;
+        for index in 0..items.Size()?{if items.GetAt(index)?.Content()?.GetXml()?.to_string().contains(fragment){return Ok(true);}}
+        Ok(false)
+    })().unwrap_or(false)
 }
 
 #[cfg(test)]
