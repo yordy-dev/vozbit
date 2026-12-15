@@ -21,7 +21,7 @@
 
 - 63 pruebas unitarias, 36 comprobaciones estáticas, compilación del frontend y 18 pruebas del detector de correcciones aprobadas.
 - Prueba integrada con pegado real en un editor de Windows, `textarea` y `contenteditable` de Chrome, sin extensiones. Incluye un campo de **51.907 unidades UTF-16**, edición anterior al arranque del observador y corrección después de **32 segundos**.
-- En cada editor se verificaron SQLite, evento de actualización, lista del diccionario, notificación recibida por Windows y aplicación de las correcciones a un dictado posterior. Ejemplos: `girosol → girasoles`, `postgre → PostgreSQL`, `Rook → RUC` y tildes.
+- En cada editor se verificaron SQLite, evento de actualización, lista del diccionario, notificación recibida por Windows y aplicación de las correcciones al volver a procesar el texto. Ejemplos: `girosol → girasoles`, `postgre → PostgreSQL`, `Rook → RUC` y tildes.
 - También se comprobó que editar otro campo no aprende palabras y que aprendizaje desactivado y modo privado impiden iniciar la observación.
 - Regresión de entrega completa en navegador con texto largo, Tab, recarga, cierre del destino y cancelación: aprobada.
 - Dos mutaciones seleccionadas de la función de rutas fueron detectadas por sus pruebas, en una copia aislada del código. Crapper se ejecutó sin cobertura instrumentada; Dryer no encontró duplicados en los módulos revisados.
@@ -33,3 +33,7 @@ Las pruebas usaron perfiles y documentos desechables. No se agregaron palabras d
 El editor debe exponer su texto mediante accesibilidad de Windows. No se garantiza compatibilidad universal con todas las aplicaciones. Se observan hasta 200.000 unidades UTF-16 y se procesan hasta 20 candidatos por dictado. Se aprenden sustituciones claras de palabras; no se convierten cambios arbitrarios de números, signos o párrafos en reglas globales. Una variante nueva o ambigua puede necesitar otra corrección.
 
 El diseño, los colores, la pastilla, el motor Parakeet y los datos existentes se conservan. El instalador se verifica por separado; el usuario realiza la instalación.
+
+## Paquete entregado
+
+Instalador NSIS comprobado sin ejecutarlo: **1.081.809.278 bytes**, CRC32 `77337b54`, 32 archivos y prueba completa del archivo comprimido aprobada. No incluye bases de datos, historiales ni perfiles de prueba. El ejecutable interno y ambos scripts coinciden con la copia de la aplicación abierta y con los recursos verificados. Las huellas están en `SHA256SUMS-v0.6.6.txt`; la del ejecutable corresponde al archivo instalado, no al binario intermedio de compilación.

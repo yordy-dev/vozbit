@@ -49,4 +49,4 @@ Reproducido: la prueba normal detecta seis correcciones; la edición inmediata f
 - [x] Conservar antes del pegado la identidad exacta del campo y la ubicación del fragmento, para observarlo aunque se haya corregido antes de arrancar el proceso.
 - [x] Evitar barridos ambiguos de toda la ventana cuando hay un campo identificado, y comunicar los fallos de observación o guardado.
 - [x] Comprobar detección inmediata y tardía, varias correcciones, chats y editores nativos; verificar alias persistido, evento de actualización y notificación.
-- [ ] Compilar la versión corregida, verificar su paquete y dejarla lista para probar sin alterar datos personales.
+- [x] Compilar 0.6.6, verificar CRC32, los 32 archivos y la coincidencia del ejecutable interno; abrir la copia verificada sin instalar ni modificar datos personales.
