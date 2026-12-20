@@ -264,6 +264,7 @@ pub fn run() {
             shortcut::shortcut_status,
             shortcut::shortcut_update,
             shortcut::shortcuts_status,
+            shortcut::shortcut_capture,
             shortcut::shortcut_action_update,
             storage::dictionary_list,
             storage::dictionary_word_set_enabled,

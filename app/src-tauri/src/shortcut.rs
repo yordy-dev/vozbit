@@ -1,6 +1,7 @@
 use crate::storage;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -125,7 +126,12 @@ impl ShortcutData {
 }
 
 #[derive(Default)]
-pub struct ShortcutStatusState(Mutex<ShortcutData>);
+pub struct ShortcutStatusState(Mutex<ShortcutData>, AtomicBool);
+
+#[tauri::command]
+pub fn shortcut_capture(state: State<'_, ShortcutStatusState>, enabled: bool) {
+    state.1.store(enabled, Ordering::Release);
+}
 
 #[derive(Clone, Serialize)]
 pub struct ShortcutStatus {
@@ -197,8 +203,17 @@ fn register_action(app: &AppHandle, action: ShortcutAction, shortcut: &str) -> R
     if action == ShortcutAction::Transcription && shortcut == "Ctrl+Shift" {
         return Ok(());
     }
+    let binding = shortcut.to_string();
     app.global_shortcut()
         .on_shortcut(shortcut, move |app, _, event| {
+            if app.state::<ShortcutStatusState>().1.load(Ordering::Acquire)
+                && app.get_webview_window("main").is_some_and(|window| window.is_focused().unwrap_or(false))
+            {
+                if event.state == ShortcutState::Pressed {
+                    let _ = app.emit_to("main", "shortcut://capture", &binding);
+                }
+                return;
+            }
             dispatch(app, action, event.state);
         })
         .map_err(|error| format!("Windows no permitió usar ese atajo: {error}"))

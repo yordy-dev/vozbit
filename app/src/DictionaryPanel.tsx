@@ -5,7 +5,12 @@ import { inDesktop, listDictionary, upsertDictionary } from "./api";
 import { Icon } from "./Icons";
 import type { DictionaryEntry } from "./types";
 
-export function DictionaryPanel({ onBack }: { onBack: () => void }) {
+export function DictionaryPanel({ onBack, learning, privateMode, onLearningSettings }: {
+  onBack: () => void;
+  learning: boolean;
+  privateMode: boolean;
+  onLearningSettings: () => void;
+}) {
   const [entries, setEntries] = useState<DictionaryEntry[]>([]);
   const [suggestions, setSuggestions] = useState<DictionaryEntry[]>([]);
   const [term, setTerm] = useState("");
@@ -63,13 +68,14 @@ export function DictionaryPanel({ onBack }: { onBack: () => void }) {
   const visible = words.filter(word => word.toLocaleLowerCase("es").includes(query.toLocaleLowerCase("es")));
   return <section className="vt-simple-dictionary">
     <button className="vt-back" onClick={onBack}><Icon name="arrow-left" size={14}/>Inicio</button>
-    <h1>Tus palabras.</h1><p className="vt-dictionary-caption">Nombres y términos, escritos a tu manera.</p>
+    <h1>Diccionario</h1>
+    <div className="vt-learning-status"><span>{privateMode ? "Aprendizaje pausado por modo privado" : learning ? "Aprendizaje activo" : "Aprendizaje desactivado"}</span><button type="button" className="vt-quiet-button" onClick={onLearningSettings}>Ajustes</button></div>
     <form className="vt-word-form" onSubmit={event => void add(event)}>
-      <input ref={input} data-tour="dictionary-form" aria-label="Añade una palabra" placeholder="Añade una palabra" value={term} onChange={event => setTerm(event.target.value)} maxLength={80} required/>
-      <button className="pill-button" disabled={!inDesktop || busy || !term.trim()}>Listo</button>
+      <input ref={input} aria-label="Añade una palabra" placeholder="Añade una palabra" value={term} onChange={event => setTerm(event.target.value)} maxLength={80} required/>
+      <button className="pill-button" disabled={!inDesktop || busy || !term.trim()}>Añadir</button>
     </form>
-    <div className="vt-word-heading"><span>TU DICCIONARIO</span><small>{words.length} palabras</small></div>
-    {words.length > 10 && <input className="vt-word-search" aria-label="Buscar palabras" placeholder="Buscar palabra…" value={query} onChange={event => setQuery(event.target.value)}/>}
+    <div className="vt-word-heading"><span>{words.length === 1 ? "1 palabra" : `${words.length} palabras`}</span></div>
+    {(words.length > 7 || query) && <input className="vt-word-search" aria-label="Buscar palabras" placeholder="Buscar palabra…" value={query} onChange={event => setQuery(event.target.value)}/>}
     <div className="vt-word-chips">{visible.map(word => <div className="vt-word-chip" key={word}><span>{word}</span><button disabled={busy} aria-label={`Quitar ${word}`} onClick={() => void remove(word)}>×</button></div>)}</div>
     {visible.length === 0 && <p className="vt-word-empty">{query ? "No hay coincidencias." : "Añade tu primera palabra. Las que aprendas al corregir aparecerán aquí."}</p>}
     {suggestions.length > 0 && <div className="vt-word-review"><button className="vt-text-action" aria-expanded={reviewOpen} onClick={() => setReviewOpen(open => !open)}>{suggestions.length} correcciones por confirmar</button>{reviewOpen && suggestions.map(entry => <div key={entry.term}><p>{entry.term} → <strong>{entry.replacement}</strong></p><button disabled={busy} onClick={() => void review(entry,true)}>Guardar</button><button disabled={busy} aria-label={`Descartar ${entry.replacement}`} onClick={() => void review(entry,false)}>×</button></div>)}</div>}

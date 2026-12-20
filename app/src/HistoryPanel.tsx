@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { clearHistory, deleteHistory, inDesktop, listHistory, setHistoryFavorite } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { clearHistory, deleteHistory, inDesktop, listHistory, setHistoryFavorite, writeClipboardText } from "./api";
 import { Icon } from "./Icons";
 import type { HistoryItem } from "./types";
 import "./history.css";
@@ -16,6 +16,8 @@ export function HistoryPanel({ revision }: { revision: number }) {
   const [clearMode, setClearMode] = useState<"recent" | "all" | null>(null);
   const [clearing, setClearing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuControl = useRef<HTMLDivElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     if (!inDesktop) return;
@@ -31,9 +33,19 @@ export function HistoryPanel({ revision }: { revision: number }) {
     return () => { active = false; window.clearTimeout(timer); };
   }, [query, revision]);
 
+  useEffect(() => {
+    if (menuOpen) menuControl.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus();
+  }, [menuOpen]);
+
+  function closeMenu(restoreFocus = false) {
+    setMenuOpen(false);
+    setClearMode(null);
+    if (restoreFocus) menuTrigger.current?.focus();
+  }
+
   async function copy(item: HistoryItem) {
     try {
-      await navigator.clipboard.writeText(item.text);
+      await writeClipboardText(item.text);
       setMessage("Texto copiado al portapapeles.");
       setError("");
     } catch (reason) { setError(`No se pudo copiar: ${errorText(reason)}`); }
@@ -69,24 +81,45 @@ export function HistoryPanel({ revision }: { revision: number }) {
       setMessage(`${removed} transcripci${removed === 1 ? "ón eliminada" : "ones eliminadas"} de este equipo.`);
       setError("");
     } catch (reason) { setError(errorText(reason)); }
-    finally { setClearMode(null); setMenuOpen(false); setClearing(false); }
+    finally { closeMenu(true); setClearing(false); }
   }
 
   return <section className="recent-section" aria-labelledby="recent-title">
     <div className="recent-tools">
-      <h2 id="recent-title">Transcripciones recientes</h2>
-      <div className="history-toolbar">{(items.length > 0 || query.length > 0) && <input aria-label="Buscar transcripciones" type="search" value={query} onChange={(event) => setQuery(event.target.value)} maxLength={200} placeholder="Buscar" />}{items.length > 0 && <div className="history-menu"><button className="history-menu-trigger" type="button" aria-label="Acciones del historial" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => { setMenuOpen((open) => !open); setClearMode(null); }}><Icon name="more" size={18}/></button>{menuOpen && <div role="menu"><button role="menuitem" type="button" disabled={clearing} className={clearMode === "recent" ? "confirm" : ""} onClick={() => void clear(false)}>{clearing && clearMode === "recent" ? "Eliminando…" : clearMode === "recent" ? "Confirmar no favoritos" : "Eliminar no favoritos"}</button><button role="menuitem" type="button" disabled={clearing} className={clearMode === "all" ? "confirm" : ""} onClick={() => void clear(true)}>{clearing && clearMode === "all" ? "Eliminando…" : clearMode === "all" ? "Confirmar todo" : "Eliminar todo"}</button></div>}</div>}</div>
+      <h2 id="recent-title" className="vt-sr-only">Historial de dictados</h2>
+      <div className="history-toolbar">
+        {(items.length > 0 || query.length > 0) && <input aria-label="Buscar transcripciones" type="search" value={query} onChange={event => setQuery(event.target.value)} maxLength={200} placeholder="Buscar textos" />}
+        {items.length > 0 && <div className="history-menu" ref={menuControl}
+          onBlur={event => { if (!clearing && !event.currentTarget.contains(event.relatedTarget)) closeMenu(); }}
+          onKeyDown={event => {
+            if (event.key === "Escape" && menuOpen) { event.preventDefault(); closeMenu(true); return; }
+            if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            if (!menuOpen) { setMenuOpen(true); return; }
+            const actions = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]:not(:disabled)")];
+            if (!actions.length) return;
+            const current = actions.indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === "Home" ? 0 : event.key === "End" ? actions.length - 1 : (current + actions.length + (event.key === "ArrowDown" ? 1 : -1)) % actions.length;
+            actions[next].focus();
+          }}>
+          <button ref={menuTrigger} className="history-menu-trigger" type="button" aria-label="Acciones del historial" aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => menuOpen ? closeMenu() : setMenuOpen(true)}><Icon name="more" size={18}/></button>
+          {menuOpen && <div role="menu" aria-label="Eliminar textos">
+            <button role="menuitem" tabIndex={-1} type="button" disabled={clearing} className={clearMode === "recent" ? "confirm" : ""} onClick={() => void clear(false)}>{clearing && clearMode === "recent" ? "Eliminando…" : clearMode === "recent" ? "Confirmar borrado, conservar favoritos" : "Eliminar textos no favoritos"}</button>
+            <button role="menuitem" tabIndex={-1} type="button" disabled={clearing} className={clearMode === "all" ? "confirm" : ""} onClick={() => void clear(true)}>{clearing && clearMode === "all" ? "Eliminando…" : clearMode === "all" ? "Confirmar borrado, incluidos favoritos" : "Eliminar todos los textos"}</button>
+          </div>}
+        </div>}
+      </div>
     </div>
     {loading && items.length === 0 ? <div className="history-empty" role="status">Cargando tus transcripciones…</div> : null}
     {!loading && items.length === 0 && <div className="history-empty"><p>{query ? "No hay coincidencias." : "Todavía no hay transcripciones."}</p><span>{query ? "Prueba con otra palabra." : "Pulsa tu atajo global en cualquier aplicación y habla; el texto aparecerá aquí cuando lo guardes."}</span></div>}
     {error && <div className="error" role="alert">{error}</div>}
     {message && <p className="inline-message" role="status">{message}</p>}
     <div className="history-list">{items.map((item) => <article className="history-item" key={item.id}>
-      <button className="history-copy-area" type="button" onClick={() => void copy(item)} title="Copiar transcripción">
+      <div className="history-copy-area">
         <div className="history-meta"><time dateTime={new Date(item.created_at_ms).toISOString()}>{new Date(item.created_at_ms).toLocaleString("es-PE", { dateStyle: "medium", timeStyle: "short" })}</time><span>{item.audio_seconds.toFixed(1)} s</span></div>
-        <p>{item.text}</p><span className="copy-hint"><Icon name="copy" size={14}/> Haz clic para copiar</span>
-      </button>
-      <div className="history-actions"><button type="button" className={item.favorite ? "active" : ""} onClick={() => void toggleFavorite(item)} aria-label={item.favorite ? "Quitar de favoritos" : "Añadir a favoritos"}><Icon name="star" size={16}/></button><button type="button" className={deleting === item.id ? "confirm" : ""} onClick={() => void remove(item)} aria-label={deleting === item.id ? "Confirmar eliminación" : "Eliminar transcripción"}><Icon name="trash" size={16}/>{deleting === item.id && <span>Confirmar</span>}</button></div>
+        <p>{item.text}</p>
+      </div>
+      <div className="history-actions"><button type="button" onClick={() => void copy(item)}><Icon name="copy" size={14}/>Copiar</button><button type="button" className={item.favorite ? "active" : ""} onClick={() => void toggleFavorite(item)} aria-pressed={item.favorite} aria-label={item.favorite ? "Quitar de favoritos" : "Añadir a favoritos"}><Icon name="star" size={16}/></button><button type="button" className={deleting === item.id ? "confirm" : ""} onClick={() => void remove(item)} aria-label={deleting === item.id ? "Confirmar eliminación" : "Eliminar transcripción"}><Icon name="trash" size={16}/>{deleting === item.id && <span>Confirmar</span>}</button></div>
     </article>)}</div>
   </section>;
 }

@@ -141,7 +141,7 @@ pub(crate) fn capture_input(
 ) -> Result<CapturedInput, String> {
     let _guard = CaptureGuard::acquire()?;
     let host = cpal::default_host();
-    let device = if let Some(id) = device_id {
+    let requested_device = if let Some(id) = device_id.as_deref() {
         host.input_devices()
             .map_err(|error| error.to_string())?
             .find(|candidate| {
@@ -149,10 +149,16 @@ pub(crate) fn capture_input(
                     .id()
                     .is_ok_and(|candidate_id| candidate_id.to_string() == id)
             })
-            .ok_or_else(|| "El micrófono seleccionado ya no está disponible".to_string())?
     } else {
-        host.default_input_device()
-            .ok_or_else(|| "Windows no encontró un micrófono predeterminado".to_string())?
+        None
+    };
+    let device = match requested_device {
+        Some(device) => device,
+        // A dictation has a readiness channel. Use Windows' default when the
+        // saved device was unplugged. A diagnostic must test the exact input.
+        None if device_id.is_none() || ready.is_some() => host.default_input_device()
+            .ok_or_else(|| "Windows no encontró un micrófono predeterminado".to_string())?,
+        None => return Err("El micrófono seleccionado ya no está disponible".into()),
     };
     let device_name = device
         .description()

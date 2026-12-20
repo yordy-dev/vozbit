@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { createDataBackup, exportDiagnostics, runDiagnostics } from "./api";
 import { Icon, VoiceTextMark, type IconName } from "./Icons";
 import type { AppSettings, AudioDevice, AudioTestResult, DiagnosticReport, DictationResult, ModelStatus, ShortcutAction, ShortcutBindings } from "./types";
 import "./settings.css";
 import { MicrophonePicker } from "./MicrophonePicker";
+import { isEngineReady } from "./EnginePicker";
 
 type Category = "general" | "model" | "output" | "appearance" | "data" | "help";
 
 interface Props {
   initialCategory?: Category;
+  repair?: "engine" | "microphone" | ShortcutAction | null;
+  scrollMemory: Partial<Record<Category, number>>;
+  returnControl: string | null;
   devices: AudioDevice[];
   settings: AppSettings;
   model: ModelStatus | null;
@@ -17,6 +22,7 @@ interface Props {
   lastResult: DictationResult | null;
   error: string;
   onPatch: (patch: Partial<AppSettings>) => Promise<void>;
+  onCategoryChange: (category: Category) => void;
   onShortcutChange: (action: ShortcutAction, shortcut: string) => Promise<void>;
   onTestMicrophone: () => Promise<AudioTestResult>;
   onRefreshModel: () => Promise<void>;
@@ -24,7 +30,6 @@ interface Props {
   onReprocess: () => Promise<void>;
   onHelp: () => void;
   onAbout: () => void;
-  onRepeatTutorial: () => void;
   onHistory: () => void;
 }
 
@@ -57,6 +62,8 @@ export function SettingsPanel(p: Props) {
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(Boolean(p.repair || p.initialCategory !== "general"));
+  const [editingShortcut, setEditingShortcut] = useState<ShortcutAction | null>(null);
   const [hasAudio, setHasAudio] = useState(false);
   const [opacityDraft, setOpacityDraft] = useState(p.settings.overlay_opacity);
   const [colorDraft, setColorDraft] = useState(p.settings.appearance_color);
@@ -65,8 +72,10 @@ export function SettingsPanel(p: Props) {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const busyRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
-  const whisperReady = Boolean(p.model?.available && p.model.sha256_ok && p.model.engine_available && p.model.vad_sha256_ok);
-  const parakeetReady = Boolean(p.model?.parakeet_available && p.model.parakeet_sha256_ok && p.model.parakeet_engine_available && p.model.parakeet_vad_sha256_ok);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const shortcutFocus = useRef<HTMLInputElement>(null);
+  const whisperReady = isEngineReady("whisper", p.model);
+  const parakeetReady = isEngineReady("parakeet_ultra", p.model);
 
   useEffect(() => { void invoke<boolean>("dictation_status").then(setHasAudio).catch(() => undefined); }, []);
   useEffect(() => {
@@ -81,15 +90,44 @@ export function SettingsPanel(p: Props) {
   useEffect(() => { if (p.initialCategory) setCategory(p.initialCategory === "model" ? "general" : p.initialCategory === "help" ? "data" : p.initialCategory); }, [p.initialCategory]);
   useEffect(() => { setColorDraft(p.settings.appearance_color); setColorEndDraft(p.settings.appearance_color_end); }, [p.settings.appearance_color, p.settings.appearance_color_end]);
   useEffect(() => setOpacityDraft(p.settings.overlay_opacity), [p.settings.overlay_opacity]);
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = p.scrollMemory[category] ?? 0;
+  }, [category, detailOpen, p.scrollMemory]);
   useEffect(() => {
-    const selectTourCategory = (event: Event) => {
-      const next = (event as CustomEvent<Category>).detail;
-      if (categories.some(item => item.id === next)) setCategory(next);
+    if (!p.returnControl) return;
+    const target = contentRef.current?.querySelector<HTMLElement>(`[data-settings-return="${p.returnControl}"]`);
+    const group = target?.closest("details");
+    if (group) group.open = true;
+    target?.focus({preventScroll:true});
+  }, [p.returnControl]);
+  useEffect(() => {
+    if (!p.repair) return;
+    setDetailOpen(true);
+    const frame = requestAnimationFrame(() => {
+      const target = contentRef.current?.querySelector<HTMLElement>(`[data-repair="${p.repair}"]`);
+      for (let details = target?.closest("details"); details; details = details.parentElement?.closest("details")) details.open = true;
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [p.repair]);
+
+  useEffect(() => {
+    if (!editingShortcut) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<string>("shortcut://capture", ({payload}) => {
+      if (active && document.activeElement === shortcutFocus.current) {
+        setShortcutCandidates(current => ({ ...current, [editingShortcut]: payload }));
+      }
+    }).then(fn => { if (active) unlisten = fn; else fn(); }).catch(() => undefined);
+    void invoke("shortcut_capture", { enabled: true }).catch(() => undefined);
+    shortcutFocus.current?.focus();
+    return () => {
+      active = false;
+      unlisten?.();
+      void invoke("shortcut_capture", { enabled: false }).catch(() => undefined);
     };
-    window.addEventListener("voicetext:settings-category", selectTourCategory);
-    return () => window.removeEventListener("voicetext:settings-category", selectTourCategory);
-  }, []);
-  useEffect(() => { if (contentRef.current) contentRef.current.scrollTop = 0; }, [category]);
+  }, [editingShortcut]);
 
   async function action(task: () => Promise<unknown>, success = "Guardado") {
     if (busyRef.current) return;
@@ -110,22 +148,48 @@ export function SettingsPanel(p: Props) {
   }
 
   const patch = (value: Partial<AppSettings>) => void action(() => p.onPatch(value));
-  const toggle = (key: keyof AppSettings, label: string) => <button type="button" role="switch" className="switch" aria-label={label} aria-checked={Boolean(p.settings[key])} disabled={busy} onClick={() => patch({ [key]: !p.settings[key] })}><span /></button>;
-  const selectCategory = (next: Category) => { setCategory(next); setMessage(""); setFailed(false); };
+  const toggle = (key: keyof AppSettings, label: string, unavailable = false) => <button type="button" role="switch" className="switch" aria-label={label} aria-checked={Boolean(p.settings[key])} disabled={busy || unavailable} onClick={() => patch({ [key]: !p.settings[key] })}><span /></button>;
+  const selectCategory = (next: Category) => {
+    setCategory(next);
+    setEditingShortcut(null);
+    p.onCategoryChange(next);
+    setDetailOpen(true);
+    setMessage("");
+    setFailed(false);
+    if (matchMedia("(max-width: 600px)").matches) requestAnimationFrame(() => contentRef.current?.querySelector<HTMLElement>(".vt-settings-page:not([hidden]) h1")?.focus());
+  };
+
+  const returnToCategories = () => {
+    setEditingShortcut(null);
+    setDetailOpen(false);
+    requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>("[aria-current=page]")?.focus());
+  };
 
   const shortcutEditor = (action: ShortcutAction, label: string) => {
     const status = p.shortcuts?.[action];
     const candidate = shortcutCandidates[action];
-    return <div className="setting-control shortcut-editor" data-tour={action === "transcription" ? "shortcut" : undefined}>
-      <input
+    if (editingShortcut !== action) return <div className="setting-control shortcut-editor">
+      <kbd>{status?.shortcut ?? shortcutDefaults[action]}</kbd>
+      <button type="button" className="soft-button" data-repair={action} aria-label={`Cambiar ${label.toLowerCase()}`} disabled={busy} onClick={() => {
+        setShortcutCandidates(current => ({ ...current, [action]: status?.shortcut ?? shortcutDefaults[action] }));
+        setEditingShortcut(action);
+      }}>Cambiar</button>
+    </div>;
+    return <div className="setting-control shortcut-editor" onBlur={event => {
+      if (!busyRef.current && !event.currentTarget.contains(event.relatedTarget)) setEditingShortcut(null);
+    }}>
+      <input ref={shortcutFocus} data-shortcut-capture
         aria-label={label}
         aria-invalid={status?.error ? "true" : undefined}
         value={candidate}
-        disabled={busy}
         readOnly
         onKeyDown={event => {
           if (event.key === "Tab") return;
           event.preventDefault();
+          if (event.key === "Escape" && !event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
+            closeShortcutEditor(action);
+            return;
+          }
           if (["Control", "Alt", "Shift", "Meta"].includes(event.key)) {
             if (action === "transcription" && event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
               setShortcutCandidates(current => ({ ...current, [action]: "Ctrl+Shift" }));
@@ -138,12 +202,21 @@ export function SettingsPanel(p: Props) {
         }}
       />
       <button type="button" disabled={busy || candidate === status?.shortcut} onClick={() => void actionTask(action, candidate)}>Guardar</button>
-      <button type="button" disabled={busy} title={`Restaurar ${shortcutDefaults[action]}`} aria-label={`Restaurar ${label}`} onClick={() => { const next = shortcutDefaults[action]; setShortcutCandidates(current => ({ ...current, [action]: next })); void actionTask(action, next); }}><Icon name="rotate-ccw" size={15}/></button>
+      <button type="button" disabled={busy} title={`Restaurar ${shortcutDefaults[action]}`} aria-label={`Restaurar ${label}`} onClick={() => void actionTask(action, shortcutDefaults[action])}><Icon name="rotate-ccw" size={15}/></button>
+      <button type="button" className="vt-quiet-button" disabled={busy} onClick={() => closeShortcutEditor(action)}>Cancelar</button>
     </div>;
   };
 
+  function closeShortcutEditor(shortcutAction: ShortcutAction) {
+    setEditingShortcut(null);
+    requestAnimationFrame(() => contentRef.current?.querySelector<HTMLElement>(`[data-repair="${shortcutAction}"]`)?.focus());
+  }
+
   const actionTask = async (shortcutAction: ShortcutAction, shortcut: string) => {
-    await action(() => p.onShortcutChange(shortcutAction, shortcut), "Atajo guardado");
+    await action(async () => {
+      await p.onShortcutChange(shortcutAction, shortcut);
+      closeShortcutEditor(shortcutAction);
+    }, "Atajo guardado");
   };
 
   async function diagnose() {
@@ -157,25 +230,27 @@ export function SettingsPanel(p: Props) {
     });
   }
 
-  return <div className="vt-settings-layout">
-    <aside className="vt-settings-sidebar" aria-label="Categorías de configuración">
-      <p>CONFIGURACIÓN</p>
+  return <div className="vt-settings-layout" data-detail={detailOpen}>
+    <aside ref={sidebarRef} className="vt-settings-sidebar" aria-label="Categorías de ajustes">
+      <p>Ajustes</p>
       <nav>{categories.map(item => <button key={item.id} type="button" className={category === item.id ? "active" : ""} aria-current={category === item.id ? "page" : undefined} onClick={() => selectCategory(item.id)}><Icon name={item.icon} size={17}/><span>{item.label}</span></button>)}</nav>
     </aside>
 
-    <div className="vt-settings-content" ref={contentRef}>
+    <div className="vt-settings-content" ref={contentRef} onScroll={event => { p.scrollMemory[category] = event.currentTarget.scrollTop; }}>
+      <button type="button" className="vt-back vt-settings-category-back" onClick={returnToCategories}><Icon name="arrow-left" size={14}/>Categorías</button>
       {(message || p.error) && <div className={`settings-feedback ${failed || p.error ? "is-error" : ""}`} role={failed || p.error ? "alert" : "status"}>{p.error || message}</div>}
 
       <section className="vt-settings-page" hidden={category !== "general"}>
-        <h1>Dictado</h1><p className="vt-settings-lead">Tu atajo. Tu manera de hablar.</p>
+        <h1 tabIndex={-1}>Dictado</h1>
         <h2 className="vt-settings-group-label">CONTROL DEL DICTADO</h2><div className="surface settings-card">
-          <Row title="Atajo de transcripción" hint="Haz clic en el campo y pulsa una combinación. Si Ctrl + Shift interfiere con tu editor, elige otra.">{shortcutEditor("transcription", "Atajo de transcripción")}</Row>
+          <Row title="Atajo de dictado" hint="Elige Cambiar y pulsa la combinación que quieras usar.">{shortcutEditor("transcription", "Atajo de dictado")}</Row>
           <Row title="Cancelar dictado" hint="Detiene la grabación o el procesamiento sin entregar texto.">{shortcutEditor("cancel", "Atajo para cancelar dictado")}</Row>
           <Row title="Modo de grabación"><select disabled={busy} aria-label="Modo de grabación" value={p.settings.push_to_talk ? "hold" : "toggle"} onChange={event => patch({ push_to_talk: event.target.value === "hold" })}><option value="toggle">Pulsar para iniciar / detener</option><option value="hold">Mantener y soltar</option></select></Row>
         </div>
         <h2 className="vt-settings-group-label">MICRÓFONO E IDIOMA</h2><div className="surface settings-card">
           <Row title="Micrófono" hint="Automático sigue el dispositivo predeterminado de Windows."><div className="setting-control"><MicrophonePicker label="Micrófono en Ajustes" devices={p.devices} value={p.settings.preferred_device_id} disabled={busy} onChange={value => p.onPatch({preferred_device_id:value})}/><button type="button" disabled={busy} aria-label="Actualizar micrófonos" onClick={() => void action(p.onRefreshDevices, "Micrófonos actualizados")}><Icon name="rotate-ccw" size={15}/></button></div></Row>
           <Row title="Idioma"><select disabled={busy} aria-label="Idioma" value={p.settings.language} onChange={event => patch({ language: event.target.value as AppSettings["language"] })}><option value="es">Español</option><option value="en">Inglés</option><option value="auto">Automático</option></select></Row>
+          <Row title="Comprobar micrófono" hint="Habla durante la prueba. Si Windows bloquea la entrada, revisa Privacidad y seguridad → Micrófono."><button data-repair="microphone" className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => { const result = await p.onTestMicrophone(); return result.peak >= 0.01 ? `Señal detectada en ${result.device_name}.` : `Entrada silenciosa en ${result.device_name}. Revisa el volumen de entrada.`; })}>Probar entrada</button></Row>
         </div>
       </section>
 
@@ -185,23 +260,21 @@ export function SettingsPanel(p: Props) {
           <Row title="Motor de voz" hint="Solo puedes cambiar a un motor cuyos archivos estén listos."><select disabled={busy || !p.model} aria-label="Motor de transcripción" value={p.settings.transcription_engine} onChange={event => patch({ transcription_engine: event.target.value as AppSettings["transcription_engine"] })}><option value="parakeet_ultra" disabled={!parakeetReady && p.settings.transcription_engine !== "parakeet_ultra"}>Parakeet Ultra{!parakeetReady ? " · revisar archivos" : ""}</option><option value="whisper" disabled={!whisperReady && p.settings.transcription_engine !== "whisper"}>Whisper base{!whisperReady ? " · revisar archivos" : ""}</option></select></Row>
           <Row title="Parakeet Ultra" hint="Carga el modelo durante la grabación; procesa el audio completo al soltar."><span className={`status-badge ${parakeetReady ? "ready" : "problem"}`}>{parakeetReady ? "Disponible" : "Revisar archivos"}</span></Row>
           <Row title="Whisper base" hint="Alternativa local que procesa fragmentos mientras hablas."><span className={`status-badge ${whisperReady ? "ready" : "problem"}`}>{whisperReady ? "Disponible" : "Revisar archivos"}</span></Row>
-          <Row title="Comprobar modelos" hint="Verifica integridad y disponibilidad de los motores."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(p.onRefreshModel, "Modelos comprobados")}>Comprobar</button></Row>
-          <Row title="Comprobar micrófono" hint="Prueba de cinco segundos sin conservar audio."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => { const result = await p.onTestMicrophone(); return `Pico ${Math.round(result.peak * 100)} % · ${result.dropped_chunks} fragmentos perdidos`; })}>Probar entrada</button></Row>
+          <Row title="Comprobar modelos" hint="Verifica los archivos del motor elegido y su detector de voz."><button data-repair="engine" className="soft-button" type="button" disabled={busy} onClick={() => void action(p.onRefreshModel, "Motor disponible")}>Comprobar</button></Row>
         </div>
         </details>
       </section>
 
       <section className="vt-settings-page" hidden={category !== "output"}>
-        <h1>Texto y diccionario</h1><p className="vt-settings-lead">El texto llega listo. Tus palabras se quedan.</p>
+        <h1 tabIndex={-1}>Texto y diccionario</h1>
         <div className="surface settings-card">
-          <Row title="Aprender de mis correcciones" hint="Detecta tus correcciones en el campo del último dictado durante 2 minutos o hasta iniciar otro. Todo se procesa localmente.">{toggle("learn_corrections", "Aprender de mis correcciones")}</Row>
+          <Row title="Entrega del texto" hint="Si eliges otro campo editable, Vozbit puede usarlo como destino."><select disabled={busy} aria-label="Entrega del texto" value={p.settings.auto_insert ? "direct" : "manual"} onChange={event => patch({ auto_insert: event.target.value === "direct" })}><option value="direct">Escribir en el campo elegido</option><option value="manual">Revisar en Inicio y copiar</option></select></Row>
           <Row title="Transcripción a portapapeles" hint="Copia cada dictado al terminar.">{toggle("transcription_to_clipboard", "Transcripción a portapapeles")}</Row>
-          <Row title="Enviar con Enter" hint="Pulsa Enter después de pegar el texto completo. En chats y búsquedas suele enviar; en documentos puede crear una línea.">{toggle("send_enter_after_paste", "Enviar con Enter")}</Row>
+          <Row title="Enviar con Enter" hint={p.settings.auto_insert ? "Pulsa Enter después de pegar. Puede enviar un chat o crear una línea en un documento." : "Disponible cuando Vozbit escribe en el campo elegido."}>{toggle("send_enter_after_paste", "Enviar con Enter", !p.settings.auto_insert)}</Row>
+          <Row title="Aprender de mis correcciones" hint={p.settings.private_mode ? "Pausado mientras el modo privado esté activo." : "Detecta cambios en el último campo durante 2 minutos o hasta iniciar otro dictado."}>{toggle("learn_corrections", "Aprender de mis correcciones", p.settings.private_mode)}</Row>
         </div>
-        {p.settings.private_mode && <p className="vt-privacy-note">El modo privado está activo: el aprendizaje está pausado.</p>}
         <details className="vt-advanced"><summary>Más opciones de texto</summary>
         <h2 className="vt-settings-group-label">ENTREGA</h2><div className="surface settings-card">
-          <Row title="Entrega del texto" hint="Conserva el campo elegido al navegar y cambia de destino cuando eliges otro campo para escribir."><select data-tour="delivery" disabled={busy} aria-label="Entrega del texto" value={p.settings.auto_insert ? "direct" : "manual"} onChange={event => patch({ auto_insert: event.target.value === "direct" })}><option value="direct">Escribir en el campo elegido</option><option value="manual">Revisar en Inicio y copiar</option></select></Row>
           <Row title="Puntuación y mayúsculas" hint="Corrige órdenes explícitas, espacios y mayúsculas; no reescribe frases.">{toggle("text_correction", "Puntuación y mayúsculas")}</Row>
           <Row title="Números en cifras">{toggle("format_numbers", "Números en cifras")}</Row>
           <Row title="Operadores matemáticos">{toggle("math_symbols", "Operadores matemáticos")}</Row>
@@ -214,7 +287,7 @@ export function SettingsPanel(p: Props) {
       </section>
 
       <section className="vt-settings-page" hidden={category !== "appearance"}>
-        <h1>Apariencia</h1><p className="vt-settings-lead">Aspecto de la interfaz y del indicador mini.</p>
+        <h1 tabIndex={-1}>Apariencia</h1>
         <h2 className="vt-settings-group-label">INTERFAZ</h2><div className="surface settings-card">
           <Row title="Tema de la interfaz" hint="Sistema sigue automáticamente la preferencia de Windows."><div className="vt-theme-grid" role="group" aria-label="Tema de la interfaz">{([
             ["system", "Sistema", "Sigue Windows"],
@@ -237,14 +310,14 @@ export function SettingsPanel(p: Props) {
       </section>
 
       <section className="vt-settings-page" hidden={category !== "data"}>
-        <h1>Aplicación y datos</h1><p className="vt-settings-lead">Decide cuándo abrirla y qué conservar.</p>
+        <h1 tabIndex={-1}>Aplicación y datos</h1>
         <h2 className="vt-settings-group-label">APLICACIÓN</h2><div className="surface settings-card">
           <Row title="Iniciar con Windows">{toggle("launch_at_startup", "Iniciar con Windows")}</Row>
+          <Row title="Modo privado" hint="Pausa el historial, el aprendizaje y la conservación del último audio.">{toggle("private_mode", "Modo privado")}</Row>
         </div>
-        <div className="surface settings-card"><Row title="Conservar textos" hint="Se guardan solo en este equipo.">{toggle("auto_save", "Conservar textos")}</Row><Row title="Textos guardados"><button className="soft-button" type="button" onClick={p.onHistory}>Abrir</button></Row></div>
+        <div className="surface settings-card"><Row title="Conservar textos" hint="Se guardan solo en este equipo.">{toggle("auto_save", "Conservar textos")}</Row><Row title="Textos guardados"><button data-settings-return="history" className="soft-button" type="button" onClick={p.onHistory}>Abrir</button></Row></div>
         <details className="vt-advanced"><summary>Más opciones de aplicación</summary>
         <h2 className="vt-settings-group-label">HISTORIAL</h2><div className="surface settings-card">
-          <Row title="Modo privado" hint="No guarda historial, no aprende correcciones y no conserva el último audio para reprocesarlo.">{toggle("private_mode", "Modo privado")}</Row>
           <Row title="Iniciar oculto" hint="Vozbit permanece accesible desde la bandeja.">{toggle("start_hidden", "Iniciar oculto")}</Row>
           <Row title="Entradas recientes" hint="Los favoritos se conservan aparte."><select disabled={busy} aria-label="Límite de historial" value={p.settings.history_limit} onChange={event => patch({ history_limit: Number(event.target.value) })}>{[20, 50, 100, 250, 500].map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
           <Row title="Reprocesar último audio" hint={p.settings.private_mode ? "No disponible en modo privado." : "Disponible solo durante esta sesión. No vuelve a insertar en otra app."}><button className="soft-button" type="button" disabled={!hasAudio || busy || p.settings.private_mode} onClick={() => void action(p.onReprocess, "Reprocesado")}>Reprocesar</button></Row>
@@ -268,9 +341,8 @@ export function SettingsPanel(p: Props) {
       <section className="vt-settings-page vt-settings-help" hidden={category !== "data"}>
         <details className="vt-advanced"><summary>Ayuda y acerca de Vozbit</summary>
         <div className="surface settings-card">
-          <Row title="Cómo dictar" hint="Coloca el cursor en un campo, usa el atajo, habla y termina según tu modo de grabación."><button className="soft-button" type="button" onClick={p.onHelp}>Abrir ayuda</button></Row>
-          <Row title="Tutorial" hint="Repite el recorrido de inicio."><button className="soft-button" type="button" onClick={p.onRepeatTutorial}>Repetir tutorial</button></Row>
-          <Row title="Acerca de Vozbit" hint="Versión, privacidad y componentes locales."><button className="soft-button" type="button" onClick={p.onAbout}>Ver información</button></Row>
+          <Row title="Cómo dictar" hint="Coloca el cursor en un campo, usa el atajo, habla y termina según tu modo de grabación."><button data-settings-return="help" className="soft-button" type="button" onClick={p.onHelp}>Abrir ayuda</button></Row>
+          <Row title="Acerca de Vozbit" hint="Versión, privacidad y componentes locales."><button data-settings-return="about" className="soft-button" type="button" onClick={p.onAbout}>Ver información</button></Row>
         </div>
         </details>
       </section>
