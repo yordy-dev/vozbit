@@ -11,4 +11,4 @@
 
 En Windows se comprobó la captura y cancelación con un micrófono real, el cambio de micrófono y motor desde Inicio, y el acceso a Diccionario. En la prueba de entrega, la grabación empezó en ChatGPT web y terminó con el Bloc de notas activo. El navegador recibió los 637 caracteres de la transcripción en un borrador, sin enviar el mensaje.
 
-El instalador x64 incluye los modelos locales. `SHA256SUMS-v0.6.7.txt` permite comprobar la descarga.
+Se comprobó la extracción de los 32 archivos del instalador NSIS, la versión 0.6.7 del ejecutable y su arquitectura x64. El paquete incluye los motores, los modelos locales y WebView2. `SHA256SUMS-v0.6.7.txt` contiene la huella del instalador y la del ejecutable empaquetado.

@@ -1,0 +1,2 @@
+f24125122679fcaca3d716c53685a5fafadbc88746f818fcc6533f67dd2de1ce  Vozbit_0.6.7_x64-setup.exe
+dd63a94c9b225aee6e8676ebb28302aaac5d42596f761088ff439686476ee2a7  voicetext-local.exe
