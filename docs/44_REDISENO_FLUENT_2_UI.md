@@ -130,4 +130,4 @@ Se usará Fluent Design 2 con Segoe UI, superficies neutrales, acento verde exis
 
 ## Estado de implementación
 
-Implementado y verificado el 15 de noviembre de 2026. Los resultados y evidencias están en `docs/45_IMPLEMENTACION_FLUENT_2_UI_V0.5.10.md` y `docs/reviews/fluent2/consolidated_review_report.md`.
+Implementado y verificado el 15 de noviembre de 2026. Consulta los [resultados de la entrega](45_IMPLEMENTACION_FLUENT_2_UI_V0.5.10.md).

@@ -25,7 +25,7 @@ Al iniciar el dictado, Vozbit recuerda el campo y su selección. Consultar otra 
 
 Las pruebas utilizaron Chrome 159 y editores WinForms en procesos separados, perfiles temporales, extensiones desactivadas y sin forzar la accesibilidad del navegador. La ejecución final pasó sin escritura simultánea del usuario. No se enviaron mensajes ni se incorporaron datos de ensayo al historial personal.
 
-La compatibilidad depende de que el editor exponga accesibilidad y acepte entrada de Windows. Codex, Word y todos los editores de terceros no se han validado individualmente en esta ejecución; no se garantiza compatibilidad universal. Un editor elevado o un control inaccesible puede requerir copia manual. En campos modernos, Windows puede necesitar activar brevemente la ventana de destino.
+La compatibilidad depende de que el editor exponga información de accesibilidad y acepte entrada de Windows. Las pruebas cubrieron los editores enumerados en este informe. Un editor elevado o un control inaccesible puede requerir copia manual. En campos modernos, Windows puede necesitar activar brevemente la ventana de destino.
 
 ## Entrega
 

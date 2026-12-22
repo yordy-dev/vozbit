@@ -8,15 +8,15 @@
 *.sqlite3-shm
 *.sqlite3-wal
 
-# Historical/private working notes. Publish only the curated README media.
+# Project documentation and release resources.
 /docs/*
+!/docs/README.md
 !/docs/36_CIERRE_ESCENARIOS_Y_ENTREGA_V0.5.9.md
 !/docs/37_MATRIZ_COBERTURA_500_V0.5.9.md
 !/docs/38_LISTA_DE_PROBLEMAS_SOLUCIONADOS_V0.5.9.md
 !/docs/43_IMPLEMENTACION_APRENDIZAJE_LOCAL_V0.5.10.md
 !/docs/44_REDISENO_FLUENT_2_UI.md
 !/docs/45_IMPLEMENTACION_FLUENT_2_UI_V0.5.10.md
-!/docs/46_AUDITORIA_UI_RELEASE_V0.5.11.md
 !/docs/47_INFORME_RELEASE_V0.5.11.md
 !/docs/48_ATAJOS_Y_PORTAPAPELES_V0.5.12.md
 !/docs/56_ENTREGA_DICTADO_LOCAL_0.6.1.md
@@ -26,28 +26,14 @@
 !/docs/63_DESTINO_Y_NOTIFICACIONES_0.6.5.md
 !/docs/64_APRENDIZAJE_VERIFICADO_0.6.6.md
 !/docs/70_RELEASE_0.6.7.md
-!/docs/reviews/
-/docs/reviews/*
-!/docs/reviews/fluent2/
-/docs/reviews/fluent2/*
-!/docs/reviews/fluent2/consolidated_review_report.md
-!/docs/reviews/v0511/
-/docs/reviews/v0511/*
-!/docs/reviews/v0511/consolidated_review_report.md
-!/docs/images/
-/docs/images/*
-!/docs/images/01-inicio.png
-!/docs/images/03-diccionario.png
-!/docs/images/04-configuracion.png
-!/docs/images/05-inicio-sistema.png
-!/docs/images/06-inicio-claro.png
-!/docs/images/07-inicio-oscuro.png
-!/docs/images/08-inicio-contraste.png
+!/docs/releases/
 !/docs/media/
 /docs/media/*
-!/docs/media/vozbit-demo.gif
-!/docs/media/vozbit-demo.mp4
-!/docs/media/vozbit-indicator-demo.gif
+!/docs/media/inicio.png
+!/docs/media/diccionario.png
+!/docs/media/ajustes.png
+!/docs/media/apariencia.png
+!/docs/media/recorrido.gif
 
 # Generated frontend and Rust outputs.
 /app/node_modules/
@@ -71,6 +57,3 @@
 .env
 .env.*
 !.env.example
-
-# Temporary browser captures.
-.playwright-mcp/
