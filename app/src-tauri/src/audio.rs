@@ -131,6 +131,36 @@ pub(crate) struct CapturedInput {
     pub(crate) samples: Vec<f32>,
 }
 
+fn limit_signal(pending: &mut bool, remaining: Duration) -> bool {
+    if !*pending || remaining.is_zero() || remaining > Duration::from_secs(10) {
+        return false;
+    }
+    *pending = false;
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn limit_signal_is_optional_and_fires_once() {
+    let mut pending = true;
+    assert!(!limit_signal(&mut pending, Duration::from_millis(10001)));
+    assert!(limit_signal(&mut pending, Duration::from_secs(10)));
+    assert!(!limit_signal(&mut pending, Duration::from_secs(9)));
+    assert!(!limit_signal(&mut false, Duration::from_secs(5)));
+    assert!(!limit_signal(&mut true, Duration::ZERO));
+}
+
+fn play_limit_signal(stop: Arc<AtomicBool>) {
+    // Never block the capture loop or change the system volume.
+    let _ = std::thread::Builder::new().name("vozbit-limit".into()).spawn(move || {
+        #[link(name = "kernel32")]
+        extern "system" { fn Beep(frequency: u32, duration: u32) -> i32; }
+        if !stop.load(Ordering::Acquire) {
+            unsafe { Beep(880, 130); }
+        }
+    });
+}
+
 pub(crate) fn capture_input(
     app: &AppHandle,
     device_id: Option<String>,
@@ -140,6 +170,8 @@ pub(crate) fn capture_input(
     mut prefetch: Option<AudioStreamSink>,
 ) -> Result<CapturedInput, String> {
     let _guard = CaptureGuard::acquire()?;
+    let mut warn = ready.is_some() && max_duration > Duration::from_secs(10)
+        && crate::storage::read_setting(app, "limit_warning").ok().flatten().as_deref() == Some("true");
     let host = cpal::default_host();
     let requested_device = if let Some(id) = device_id.as_deref() {
         host.input_devices()
@@ -232,6 +264,9 @@ pub(crate) fn capture_input(
     let mut sum_squares = 0.0_f64;
     let mut last_level = Instant::now() - Duration::from_millis(100);
     while start.elapsed() < max_duration && !stop.load(Ordering::Acquire) {
+        if limit_signal(&mut warn, max_duration.saturating_sub(start.elapsed())) {
+            play_limit_signal(stop.clone());
+        }
         if let Ok(error) = error_rx.try_recv() {
             return Err(format!("El micrófono interrumpió la captura: {error}"));
         }

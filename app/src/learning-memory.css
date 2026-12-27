@@ -1,0 +1,35 @@
+.vt-learned-actions {
+  margin-block: 12px;
+  border: 1px solid var(--vt-stroke);
+  background: var(--vt-surface);
+  border-radius: 12px;
+  color: var(--vt-text);
+}
+.vt-learned-actions summary {
+  cursor: pointer;
+  padding: 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.vt-learned-actions summary::marker { color: var(--vt-accent); }
+.vt-learned-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-block-start: 1px solid var(--vt-stroke);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.vt-learned-row small {
+  display: block;
+  color: var(--vt-text-secondary);
+  margin-bottom: 3px;
+}
+.vt-learned-row button { min-height: 32px; }
+.vt-learned-actions :focus-visible {
+  outline: 2px solid var(--vt-accent);
+  outline-offset: -2px;
+  border-radius: 8px;
+}

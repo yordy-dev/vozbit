@@ -5,7 +5,7 @@
 
   **Dictado local para Windows. Habla y recibe el texto donde está tu cursor.**
 
-  [**Descargar Vozbit**](https://github.com/yordy-dev/vozbit/releases/latest) · [Novedades de 0.6.7](docs/70_RELEASE_0.6.7.md) · [Reportar un problema](https://github.com/yordy-dev/vozbit/issues/new)
+  [**Descargar Vozbit**](https://github.com/yordy-dev/vozbit/releases/latest) · [Novedades de 0.6.8](docs/71_RELEASE_0.6.8.md) · [Reportar un problema](https://github.com/yordy-dev/vozbit/issues/new)
 </div>
 
 ## Empieza a dictar
@@ -17,7 +17,7 @@
 
 **Cancelar un dictado** usa **Ctrl + Alt + Esc** por defecto. El envío con Enter es opcional y se activa en **Ajustes → Texto y diccionario**.
 
-## Así se ve en 0.6.7
+## Así se ve la interfaz
 
 | Inicio | Diccionario |
 | :---: | :---: |
@@ -36,7 +36,7 @@
 
 **Recorrido por Inicio, selector de motor y Diccionario**
 
-![Recorrido de Vozbit 0.6.7 que abre el selector de motor y el diccionario](docs/media/recorrido.gif)
+![Recorrido de Vozbit que abre el selector de motor y el diccionario](docs/media/recorrido.gif)
 
 </details>
 
@@ -45,6 +45,8 @@
 - **Dictar al cambiar de ventana.** Vozbit recuerda el último campo que elegiste. Si seleccionas otro campo editable mientras hablas, ese puede convertirse en el destino. El pegado depende de que Windows y el editor permitan acceder al campo.
 - **Recuperar lo dictado.** Si Vozbit no puede confirmar la inserción, ofrece copiar el resultado. También puedes copiar cada dictado automáticamente y consultar el historial en **Ajustes → Aplicación y datos → Textos guardados**.
 - **Enseñar palabras.** Añade nombres y términos desde **Diccionario**. Con **Aprender de mis correcciones** activado, corrige una palabra en el mismo campo donde se pegó. En editores compatibles, Vozbit puede guardar esa corrección y avisarte.
+- **Revisar el aprendizaje.** Diccionario muestra las correcciones recientes y permite deshacer una regla aprendida. Las correcciones dependientes de una frase se aplican solo en ese contexto.
+- **Dictar literalmente.** El atajo de dictado literal conserva la salida del motor durante ese dictado, sin formato adicional ni reglas del diccionario. Puedes cambiar el atajo en **Ajustes → Dictado**.
 - **Ajustar la salida.** Configura puntuación y mayúsculas, números en cifras, operadores matemáticos y espacio final en **Texto y diccionario**. En **Apariencia** puedes elegir tema, acento y posición de la pastilla.
 
 El audio se procesa en tu equipo y puedes usar Vozbit sin cuenta. El **Modo privado** pausa el historial, el aprendizaje y la conservación del último audio para reprocesarlo.

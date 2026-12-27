@@ -1,13 +1,35 @@
 use regex::{Captures, Regex, RegexBuilder};
+use std::sync::OnceLock;
+
+// All patterns are internal constants or composed exclusively of fixed grammar.
+// Compile each at its call site once, outside the hot path of subsequent dictations.
+macro_rules! grammar {
+    ($pattern:expr) => {{
+        static RE: OnceLock<Regex> = OnceLock::new();
+        RE.get_or_init(|| Regex::new($pattern).expect("patrón interno válido"))
+    }};
+}
 
 fn replace_ci(text: &str, pattern: &str, replacement: &str) -> String {
-    RegexBuilder::new(pattern)
-        .case_insensitive(true)
-        .unicode(true)
-        .build()
-        .expect("patrón interno válido")
-        .replace_all(text, replacement)
-        .into_owned()
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static RULES: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
+    let rule = {
+        let mut rules = RULES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rules
+            .entry(pattern.to_owned())
+            .or_insert_with(|| {
+                RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .expect("patrón interno válido")
+            })
+            .clone()
+    };
+    rule.replace_all(text, replacement).into_owned()
 }
 
 fn number_value(word: &str) -> Option<i64> {
@@ -124,11 +146,14 @@ fn parse_spanish_number(phrase: &str) -> Option<i64> {
     saw_number.then_some(total + group)
 }
 
+pub(crate) fn is_number_word(word: &str) -> bool {
+    number_value(word).is_some() || matches!(word, "mil" | "millón" | "millon" | "millones")
+}
+
 fn normalize_spanish_numbers(text: &str) -> String {
     let words = "cero|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|trece|catorce|quince|dieciséis|dieciseis|diecisiete|dieciocho|diecinueve|veinte|veintiuno|veintiún|veintiun|veintiuna|veintidós|veintidos|veintitrés|veintitres|veinticuatro|veinticinco|veintiséis|veintiseis|veintisiete|veintiocho|veintinueve|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento|doscientos|doscientas|trescientos|trescientas|cuatrocientos|cuatrocientas|quinientos|quinientas|seiscientos|seiscientas|setecientos|setecientas|ochocientos|ochocientas|novecientos|novecientas|mil|millón|millon|millones";
     let pattern = format!(r"(?iu)\b(?:{words})(?:[\s-]+(?:y|{words}))*\b");
-    Regex::new(&pattern)
-        .expect("patrón interno válido")
+    grammar!(&pattern)
         .replace_all(text, |captures: &Captures<'_>| {
             parse_spanish_number(&captures[0])
                 .map(|number| number.to_string())
@@ -216,8 +241,7 @@ fn normalize_spacing(text: &str) -> String {
 
 fn normalize_ruc(text: &str) -> String {
     // An incomplete identifier must not turn a proper name into a RUC.
-    RegexBuilder::new(r"(?P<label>\b(?:RUC|Rook)\b)(?P<link>\s+(?:viene a ser|es(?: el)?|n[uú]mero(?: de)?))?\s+(?P<groups>\d{1,3}(?:(?:\s*,\s*|\s+y\s+|\s+)\d{1,3})+)")
-        .case_insensitive(true).build().expect("patrón interno válido")
+    grammar!(r"(?i)(?P<label>\b(?:RUC|Rook)\b)(?P<link>\s+(?:viene a ser|es(?: el)?|n[uú]mero(?: de)?))?\s+(?P<groups>\d{1,3}(?:(?:\s*,\s*|\s+y\s+|\s+)\d{1,3})+)")
         .replace_all(text, |captures: &Captures<'_>| {
             let digits: String = captures["groups"].chars().filter(char::is_ascii_digit).collect();
             if digits.len() == 11 { format!("RUC{} {}", captures.name("link").map_or("", |part| part.as_str()), digits) }
@@ -230,16 +254,16 @@ fn normalize_equations(text: &str) -> String {
     // A sentence break between two signed terms is likely automatic ASR punctuation
     // only when an equality follows. Explicitly spoken "signo punto" is still words
     // at this stage, so it is never removed here.
-    let interrupted = Regex::new(&format!(r"(?iu)\b(?P<head>{term}\s*(?:m[aá]s|menos|\+|−|-)\s*{term})\s*\.\s*(?P<tail>(?:m[aá]s|menos|\+|−|-)\s*{term}\s*,?\s*(?:(?:es\s+)?igual(?:\s+a)?|=)\s*{term})\b"))
-        .expect("patrón interno válido");
+    let interrupted = grammar!(&format!(
+        r"(?iu)\b(?P<head>{term}\s*(?:m[aá]s|menos|\+|−|-)\s*{term})\s*\.\s*(?P<tail>(?:m[aá]s|menos|\+|−|-)\s*{term}\s*,?\s*(?:(?:es\s+)?igual(?:\s+a)?|=)\s*{term})\b"
+    ));
     let text = interrupted.replace_all(text, "${head} ${tail}");
     let pattern = format!(
         r"(?iu)\b(?P<left>{term}(?:\s*,?\s*(?:m[aá]s|menos|\+|−|-)\s*{term})+)(?:\s*,?\s*(?:(?:es\s+)?igual(?:\s+a)?|=)\s*(?P<right>{term}))?"
     );
-    let equation = Regex::new(&pattern).expect("patrón interno válido");
-    let operator =
-        Regex::new(r"(?iu)\s*,?\s*(m[aá]s|menos|\+|−|-)\s*").expect("patrón interno válido");
-    let variable = Regex::new(r"(?iu)(\d)\s+([xyz])\b").expect("patrón interno válido");
+    let equation = grammar!(&pattern);
+    let operator = grammar!(r"(?iu)\s*,?\s*(m[aá]s|menos|\+|−|-)\s*");
+    let variable = grammar!(r"(?iu)(\d)\s+([xyz])\b");
     equation
         .replace_all(&text, |captures: &Captures<'_>| {
             let left = operator.replace_all(&captures["left"], |part: &Captures<'_>| {
@@ -304,8 +328,7 @@ fn render_logarithm(base: &str, argument: &str) -> String {
     if base.chars().all(|digit| digit.is_ascii_digit()) {
         return format!("log{}({argument})", subscript_digits(base));
     }
-    let root = Regex::new(r"(?iu)^(?:ra[ií]z(?:\s+cuadrada)?\s+de\s*|√\s*)(\d+)$")
-        .expect("patrón interno válido");
+    let root = grammar!(r"(?iu)^(?:ra[ií]z(?:\s+cuadrada)?\s+de\s*|√\s*)(\d+)$");
     if let Some(captures) = root.captures(base) {
         return format!("log_(√{})({argument})", &captures[1]);
     }
@@ -315,22 +338,23 @@ fn render_logarithm(base: &str, argument: &str) -> String {
 fn normalize_logarithms(text: &str) -> String {
     let raised_number = r"\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]*";
     let base = format!(r"(?:{raised_number}|(?:ra[ií]z(?:\s+cuadrada)?\s+de\s*|√\s*)\d+)");
-    let already_written = Regex::new(&format!(
+    let already_written = grammar!(&format!(
         r"(?iu)\blog_(?P<base>\d+)\s*\(\s*(?P<argument>{raised_number})\s*\)"
-    ))
-    .expect("patrón interno válido");
+    ));
     let value = already_written.replace_all(text, |captures: &Captures<'_>| {
         render_logarithm(&captures["base"], &captures["argument"])
     });
     // "logaritmo de 4 en base 32" has the opposite order from
     // "logaritmo en base 4 de 32". Do not infer a base without that word.
-    let reverse = Regex::new(&format!(r"(?iu)\b(?:logaritmo|aridmo)\s+de\s+(?P<argument>{raised_number})\s+(?:en|de)\s+base\s+(?:(?:de|a)\s+)?(?P<base>{base})"))
-        .expect("patrón interno válido");
+    let reverse = grammar!(&format!(
+        r"(?iu)\b(?:logaritmo|aridmo)\s+de\s+(?P<argument>{raised_number})\s+(?:en|de)\s+base\s+(?:(?:de|a)\s+)?(?P<base>{base})"
+    ));
     let value = reverse.replace_all(&value, |captures: &Captures<'_>| {
         render_logarithm(&captures["base"], &captures["argument"])
     });
-    let standard = Regex::new(&format!(r"(?iu)\b(?:logaritmo|aridmo)\s+(?:(?:en|de)\s+)?base\s+(?:de\s+)?(?P<base>{base})\s*,?\s*(?:(?:de|a|en)\s+(?:(?:la|el|las)\s+)?|\^\s*(?:(?:la|las)\s+)?)(?P<argument>{raised_number})"))
-        .expect("patrón interno válido");
+    let standard = grammar!(&format!(
+        r"(?iu)\b(?:logaritmo|aridmo)\s+(?:(?:en|de)\s+)?base\s+(?:de\s+)?(?P<base>{base})\s*,?\s*(?:(?:de|a|en)\s+(?:(?:la|el|las)\s+)?|\^\s*(?:(?:la|las)\s+)?)(?P<argument>{raised_number})"
+    ));
     let value = standard
         .replace_all(&value, |captures: &Captures<'_>| {
             render_logarithm(&captures["base"], &captures["argument"])
@@ -338,10 +362,9 @@ fn normalize_logarithms(text: &str) -> String {
         .into_owned();
     // An unspecified base stays unspecified. Do not consume a phrase whose
     // following "en base" was not recognized by the explicit-base patterns.
-    let bare = Regex::new(&format!(
+    let bare = grammar!(&format!(
         r"(?iu)\b(?:logaritmo|aridmo)\s+de\s+(?P<argument>{raised_number})"
-    ))
-    .expect("patrón interno válido");
+    ));
     bare.replace_all(&value, |captures: &Captures<'_>| {
         let following = value[captures.get(0).expect("captura completa").end()..]
             .trim_start()
@@ -356,8 +379,9 @@ fn normalize_logarithms(text: &str) -> String {
 }
 
 fn normalize_powers(text: &str) -> String {
-    let power = Regex::new(r"(?iu)\b(?P<base>\d+|[xyz])\s*(?:elevad[oa]\s+a\s+(?:(?:la|el)\s+)?|\^\s*(?:(?:la|el)\s+)?)(?P<exponent>\d+)\b")
-        .expect("patrón interno válido");
+    let power = grammar!(
+        r"(?iu)\b(?P<base>\d+|[xyz])\s*(?:elevad[oa]\s+a\s+(?:(?:la|el)\s+)?|\^\s*(?:(?:la|el)\s+)?)(?P<exponent>\d+)\b"
+    );
     let value = power.replace_all(text, |captures: &Captures<'_>| {
         format!(
             "{}{}",
@@ -365,9 +389,7 @@ fn normalize_powers(text: &str) -> String {
             superscript_digits(&captures["exponent"])
         )
     });
-    let square_or_cube =
-        Regex::new(r"(?iu)\b(?P<base>\d+|[xyz])\s+al\s+(?P<power>cuadrado|cubo)\b")
-            .expect("patrón interno válido");
+    let square_or_cube = grammar!(r"(?iu)\b(?P<base>\d+|[xyz])\s+al\s+(?P<power>cuadrado|cubo)\b");
     square_or_cube
         .replace_all(&value, |captures: &Captures<'_>| {
             format!(
@@ -384,8 +406,9 @@ fn normalize_powers(text: &str) -> String {
 }
 
 fn normalize_numeric_comparisons(text: &str) -> String {
-    let pattern = Regex::new(r"(?iu)\b(?P<left>\d+)\s+(?:es\s+)?(?P<relation>mayor\s+o\s+igual\s+que|menor\s+o\s+igual\s+que|mayor\s+que|menor\s+que|igual(?:\s+a)?)\s+(?P<right>\d+)\b")
-        .expect("patrón interno válido");
+    let pattern = grammar!(
+        r"(?iu)\b(?P<left>\d+)\s+(?:es\s+)?(?P<relation>mayor\s+o\s+igual\s+que|menor\s+o\s+igual\s+que|mayor\s+que|menor\s+que|igual(?:\s+a)?)\s+(?P<right>\d+)\b"
+    );
     pattern
         .replace_all(text, |captures: &Captures<'_>| {
             let relation = captures["relation"].to_lowercase();
@@ -406,22 +429,22 @@ fn normalize_numeric_comparisons(text: &str) -> String {
 }
 
 fn normalize_fractions_and_roots(text: &str) -> String {
-    let root_fraction = Regex::new(r"(?iu)\b(?P<numerator>\d+)\s+sobre\s+(?:(?:la|el)\s+)?(?:ra[ií]z(?:\s+cuadrada)?\s+de\s*|√\s*)(?P<radicand>\d+)\b")
-        .expect("patrón interno válido");
+    let root_fraction = grammar!(
+        r"(?iu)\b(?P<numerator>\d+)\s+sobre\s+(?:(?:la|el)\s+)?(?:ra[ií]z(?:\s+cuadrada)?\s+de\s*|√\s*)(?P<radicand>\d+)\b"
+    );
     let value = root_fraction.replace_all(text, "${numerator}/√${radicand}");
-    let simple_fraction = Regex::new(r"(?iu)\b(?P<numerator>\d+)\s+sobre\s+(?P<denominator>\d+)\b")
-        .expect("patrón interno válido");
+    let simple_fraction = grammar!(r"(?iu)\b(?P<numerator>\d+)\s+sobre\s+(?P<denominator>\d+)\b");
     let value = simple_fraction.replace_all(&value, "${numerator}/${denominator}");
-    let root = Regex::new(r"(?iu)\bra[ií]z(?:\s+cuadrada)?\s+de\s+(?P<radicand>\d+)\b")
-        .expect("patrón interno válido");
+    let root = grammar!(r"(?iu)\bra[ií]z(?:\s+cuadrada)?\s+de\s+(?P<radicand>\d+)\b");
     let value = root.replace_all(&value, "√${radicand}");
     replace_ci(&value, r"√\s+(\d+)\b", "√$1")
 }
 
 fn normalize_math_equality(text: &str) -> String {
     let atom = r"(?:log(?:[₀₁₂₃₄₅₆₇₈₉]+|_\((?:√\d+|\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\))?\(\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]*\)|\d+/√?\d+|√\d+|(?:\d+\s*)?[xyz][⁰¹²³⁴⁵⁶⁷⁸⁹]*|\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]+)";
-    let pattern = Regex::new(&format!(r"(?iu)(?P<expression>{atom})\s*,?\s*(?:(?:es\s+)?igual(?:\s+a)?|=)\s*(?:(?:la|el)\s+)?(?P<result>{atom}|\d+)"))
-        .expect("patrón interno válido");
+    let pattern = grammar!(&format!(
+        r"(?iu)(?P<expression>{atom})\s*,?\s*(?:(?:es\s+)?igual(?:\s+a)?|=)\s*(?:(?:la|el)\s+)?(?P<result>{atom}|\d+)"
+    ));
     let first = pattern.replace_all(text, "${expression} = ${result}");
     pattern
         .replace_all(&first, "${expression} = ${result}")
@@ -430,8 +453,7 @@ fn normalize_math_equality(text: &str) -> String {
 
 fn is_standalone_math_expression(text: &str) -> bool {
     let logarithm =
-        Regex::new(r"log(?:[₀₁₂₃₄₅₆₇₈₉]+|_\((?:√\d+|\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\))?\(\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]*\)")
-            .expect("patrón interno válido");
+        grammar!(r"log(?:[₀₁₂₃₄₅₆₇₈₉]+|_\((?:√\d+|\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]+)\))?\(\d+[⁰¹²³⁴⁵⁶⁷⁸⁹]*\)");
     let has_math_notation = logarithm.is_match(text)
         || text.chars().any(|character| {
             matches!(
@@ -501,8 +523,122 @@ fn is_standalone_math_expression(text: &str) -> bool {
         })
 }
 
+fn normalize_numeric_phrases(text: &str) -> String {
+    // Match the word "coma" only between numbers. "signo coma" is punctuation.
+    let decimal = grammar!(r"(?i)\b(\d+) coma (0(?: \d){1,5}|\d+)\b");
+    decimal.replace_all(text, |c: &Captures<'_>| {
+        format!("{},{}", &c[1], c[2].replace(' ', ""))
+    }).into_owned()
+}
+
+fn spoken_symbols(text: &str) -> String {
+    let mut value = text.to_owned();
+    if text.eq_ignore_ascii_case("slash") || text.eq_ignore_ascii_case("slash.") {
+        return "/".into();
+    }
+    // Preserve the proper name Slash inside sentences. Explicit commands win.
+    for (connector, sign) in [
+        (r" +(?:signo )?gui[oó]n bajo +", "_"),
+        (
+            r" +(?:signo )?(?:barra (?:invertida|inversa)|backslash) +",
+            "\\",
+        ),
+        (
+            r" +(?:signo slash|(?-i:slash)|(?:signo )?barra diagonal) +| +signo barra +",
+            "/",
+        ),
+        (r" +signo gui[oó]n(?: medio)? +", "-"),
+    ] {
+        value = replace_ci(&value, connector, sign);
+    }
+    for (pattern, sign) in [
+        (r"\b(?:signo )?gui[oó]n bajo\b", "_"),
+        (
+            r"\b(?:signo )?(?:barra (?:invertida|inversa)|backslash)\b",
+            "\\",
+        ),
+        (
+            r"\b(?:signo slash|(?-i:slash)|(?:signo )?barra diagonal)\b|\bsigno barra\b",
+            "/",
+        ),
+        (r"\bsigno gui[oó]n(?: medio)?\b", "-"),
+        (r"\bsigno asterisco\b", "*"),
+        (r"\bsigno (?:multiplicaci[oó]n|por)\b", "×"),
+        (r"\bsigno (?:divisi[oó]n|entre)\b", "÷"),
+        (r"\bsigno suma\b", "+"),
+        (r"\bsigno resta\b", "−"),
+        (r"\bsigno porcentaje\b", "%"),
+    ] {
+        value = replace_ci(&value, pattern, sign);
+    }
+    value
+}
+
+fn punctuation_commands(text: &str) -> String {
+    // Recover the greeting only when an explicit dictation command follows.
+    // In ordinary prose "o la" and "un signo como este" must remain literal.
+    let mut value = replace_ci(text, r"^o la signo (coma|como)\b", "hola signo coma");
+    value = replace_ci(
+        &value,
+        r"^(hola|buenos días|buenas tardes|buenas noches|gracias) signo como\b",
+        "$1 signo coma",
+    );
+    value = replace_ci(&value, r"\bcomilla doble +(.+?) +comilla doble\b", "\"$1\"");
+    value = replace_ci(&value, r"\bcomilla simple +(.+?) +comilla simple\b", "'$1'");
+    for (pattern, sign) in [
+        (r"\b(?:abrir|abre) comillas(?: dobles)?\b\s*", "«"),
+        (r"\s*\b(?:cerrar|cierra) comillas(?: dobles)?\b", "»"),
+        (r"\bcomilla doble\b", "\""),
+        (r"\bcomilla simple\b", "'"),
+        (r"\b(?:signo )?puntos suspensivos\b", "…"),
+        (r"\b(?:signo )?punto y aparte\b", ".\n"),
+        (r"\b(?:signo )?punto y seguido\b", "."),
+        (r"\b(?:abre|abrir) (?:signo de )?interrogaci[oó]n\b", "¿"),
+        (
+            r"\b(?:abre|abrir) (?:signo de )?(?:admiraci[oó]n|exclamaci[oó]n)\b",
+            "¡",
+        ),
+        (r"\b(?:cierra|cerrar) (?:signo de )?interrogaci[oó]n\b", "?"),
+        (
+            r"\b(?:cierra|cerrar) (?:signo de )?(?:admiraci[oó]n|exclamaci[oó]n)\b",
+            "!",
+        ),
+    ] {
+        value = replace_ci(&value, pattern, sign);
+    }
+    value
+}
+
+fn review_prose(text: &str) -> String {
+    let mut value = replace_ci(text, r",,+", ",");
+    value = replace_ci(
+        &value,
+        r"¿como (est[aá]s?|est[aá]n|te llamas|funciona|se hace)\b",
+        "¿cómo $1",
+    );
+    value = replace_ci(&value, r"\?{2,}", "?");
+    value = replace_ci(&value, r"!{2,}", "!");
+    value = replace_ci(&value, r"([?!…])\.", "$1");
+    value = replace_ci(&value, r"([,;:])\.", "$1");
+    value = replace_ci(&value, r"\.([,;:])", "$1");
+    // A broken connector is a useful signal. A pause alone isn't.
+    value = grammar!(r"(?i)\b(pero|porque|aunque|mientras|para que)\. (?-i:([a-záéíóúñ]))")
+        .replace_all(&value, "$1 $2")
+        .into_owned();
+    let question = grammar!(
+        r"(?i)(^|[.!?,:]\s+|\n)(qué|cómo|cuándo|dónde|quién|cuál|cuánto|por qué)\b([^?¿!.:\n]*\?)"
+    );
+    value = question.replace_all(&value, "$1¿$2$3").into_owned();
+    let exclamation = grammar!(
+        r"(?i)(^|[.!?]\s+|\n)(gracias|excelente|genial|qué|bravo|cuidado)\b([^!¡?.:\n]*!)"
+    );
+    exclamation.replace_all(&value, "$1¡$2$3").into_owned()
+}
+
 fn format_explicit_code(text: &str) -> Option<String> {
-    let marker = Regex::new(r"(?iu)\b(?:abrir llaves|cerrar llaves|abrir corchetes|cerrar corchetes|guion bajo|barra invertida|acento grave|sangr[ií]a|palabra clave if|doble igual|(?:unif|un if)\s+abrir par[eé]ntesis)\b").expect("patrón interno válido");
+    let marker = grammar!(
+        r"(?iu)\b(?:abrir llaves|cerrar llaves|abrir corchetes|cerrar corchetes|acento grave|sangr[ií]a|palabra clave if|doble igual|(?:unif|un if)\s+abrir par[eé]ntesis)\b"
+    );
     if !marker.is_match(text) {
         return None;
     }
@@ -557,7 +693,62 @@ fn format_explicit_code(text: &str) -> Option<String> {
     Some(value)
 }
 
+pub(crate) fn technical_literals() -> &'static Regex {
+    grammar!(
+        r"(?i)https?://\S+|[a-z]:\\\S+|\x60[^\x60\n]+\x60|\b[\w-]+\.(?:exe|txt|png|jpe?g|webp|pdf|docx?|xlsx?|zip|wav|mp3|mp4|html|css|json|js|ts|tsx|rs|py|md|csv)\b|\b\d{4}-\d{2}-\d{2}\b|[\w.+-]+@[\w.-]+\.\w+"
+    )
+}
+
+// Compile the shared, immutable rules before the first dictation ends.
+pub(crate) fn prepare() {
+    let _ = std::thread::Builder::new()
+        .name("vozbit-format".into())
+        .spawn(|| { let _ = format_transcript("Hola signo coma dos más dos", "es", true, true, true); });
+}
+
 pub(crate) fn format_transcript(
+    text: &str,
+    language: &str,
+    text_correction: bool,
+    format_numbers: bool,
+    math_symbols: bool,
+) -> String {
+    // Shield typed spans before matching spoken numbers or commands. Delimiters
+    // cannot collide with dictated text, and replacements are restored once.
+    let literals = technical_literals();
+    if !literals.is_match(text) || text.contains('\u{e000}') {
+        return format_plain(
+            text,
+            language,
+            text_correction,
+            format_numbers,
+            math_symbols,
+        );
+    }
+    let mut spans = Vec::new();
+    let masked = literals.replace_all(text, |c: &Captures<'_>| {
+        let index = spans.len();
+        spans.push(c[0].to_string());
+        format!("\u{e000}{index}\u{e001}")
+    });
+    if spans.len() == 1 && text.trim() == spans[0] {
+        return spans.remove(0);
+    }
+    let result = format_plain(
+        &masked,
+        language,
+        text_correction,
+        format_numbers,
+        math_symbols,
+    );
+    grammar!(r"\x{e000}([0-9]+)\x{e001}")
+        .replace_all(&result, |c: &Captures<'_>| {
+            spans[c[1].parse::<usize>().unwrap()].clone()
+        })
+        .into_owned()
+}
+
+fn format_plain(
     text: &str,
     language: &str,
     text_correction: bool,
@@ -567,9 +758,6 @@ pub(crate) fn format_transcript(
     let mut value = text.trim().to_string();
     if value.is_empty() {
         return value;
-    }
-    if let Some(code) = format_explicit_code(&value) {
-        return code;
     }
     if language == "en" {
         if text_correction && !value.ends_with(['.', '!', '?']) {
@@ -582,14 +770,66 @@ pub(crate) fn format_transcript(
         };
     }
 
+    if math_symbols {
+        let single = value.trim_end_matches('.').to_lowercase();
+        match single.as_str() {
+            "signo más" | "signo mas" => return "+".into(),
+            "signo menos" => return "−".into(),
+            "signo igual" => return "=".into(),
+            "guion" | "guión" | "guion medio" | "guión medio" => return "-".into(),
+            "asterisco" => return "*".into(),
+            "barra" => return "/".into(),
+            _ => {}
+        }
+        let joined = spoken_symbols(&value);
+        if joined.trim_end_matches('.').chars().count() == 1
+            && joined.starts_with(['*', '_', '/', '\\', '-', '×', '÷', '+', '−', '%'])
+        {
+            return joined.trim_end_matches('.').to_owned();
+        }
+        if joined != value
+            && !joined.contains(char::is_whitespace)
+            && joined.contains(['_', '/', '\\', '-'])
+        {
+            return joined.strip_suffix('.').unwrap_or(&joined).to_owned();
+        }
+        value = joined;
+    }
+    if let Some(code) = format_explicit_code(&value) {
+        if text_correction {
+            let clauses = grammar!(r"(?i)\s+signo punto\s+")
+                .split(&value)
+                .collect::<Vec<_>>();
+            if clauses.len() > 1 {
+                let mut parts = Vec::new();
+                for clause in clauses {
+                    let part = format_plain(clause, language, true, format_numbers, math_symbols);
+                    parts.push(part.trim_end_matches('.').to_owned());
+                }
+                return parts.join(". ");
+            }
+        }
+        return code;
+    }
     if text_correction {
+        let filename = grammar!(r"(?i)\b([\w-]+) punto (exe|txt|png|jpe?g|webp|pdf|docx?|xlsx?|zip|wav|mp3|mp4|html|css|json|js|ts|tsx|rs|py|md|csv)\b");
+        let files = filename.replace_all(&value, "$1.$2");
+        if files != value && !files.contains(char::is_whitespace) {
+            return files.trim_end_matches('.').to_owned();
+        }
+        value = files.into_owned();
+        value = punctuation_commands(&value);
         let punctuation = [
             (
                 r"\b(?:nueva línea|nueva linea|salto de línea|salto de linea)\b",
                 "\n",
             ),
-            (r"\bpunto y coma\b", ";"),
-            (r"\bdos puntos\b", ":"),
+            (r"\b(?:signo )?punto y coma\b", ";"),
+            (r"\bsigno dos puntos\b|^dos puntos\.?$", ":"),
+            (
+                r"\b(lista|ejemplo|nota|siguiente|resultado|atención|pasos) dos puntos\b",
+                "$1:",
+            ),
             (r"\babrir interrogaci[oó]n\b", "¿"),
             (
                 r"\b(?:cerrar interrogaci[oó]n|signo de interrogaci[oó]n)\b",
@@ -600,8 +840,8 @@ pub(crate) fn format_transcript(
                 r"\b(?:cerrar exclamaci[oó]n|signo de exclamaci[oó]n)\b",
                 "!",
             ),
-            (r"\babrir par[eé]ntesis\b", "("),
-            (r"\bcerrar par[eé]ntesis\b", ")"),
+            (r"\b(?:abre|abrir) par[eé]ntesis\b", "("),
+            (r"\b(?:cierra|cerrar) par[eé]ntesis\b", ")"),
         ];
         for (pattern, replacement) in punctuation {
             value = replace_ci(&value, pattern, replacement);
@@ -613,6 +853,7 @@ pub(crate) fn format_transcript(
     }
     if format_numbers {
         value = normalize_spanish_numbers(&value);
+        value = normalize_numeric_phrases(&value);
         value = normalize_ruc(&value);
     }
 
@@ -629,7 +870,18 @@ pub(crate) fn format_transcript(
         for (pattern, replacement) in explicit {
             value = replace_ci(&value, pattern, replacement);
         }
+        // Restrict shorthand powers to isolated expressions or explicit math cues.
+        value = replace_ci(&value, r"^(\d+|[xyz]) a la (\d+)\.?$", "$1 ^ $2");
+        value = replace_ci(&value, r"\b(potencia de|ecuaci[oó]n|exponente de) (\d+|[xyz]) a la (\d+)\b", "$1 $2 ^ $3");
         value = normalize_powers(&value);
+        value = replace_ci(&value, r"\) por (\d+|\()", ") × $1");
+        value = replace_ci(&value, r"(\d+) por \(", "$1 × (");
+        value = replace_ci(&value, r"^(\d+) por (\d+)\.?$", "$1 × $2");
+        value = replace_ci(
+            &value,
+            r"\b(\d+) por (\d+)\s*,?\s+(igual(?: a)?|=)\s+(\d+)\b",
+            "$1 × $2 = $4",
+        );
         value = normalize_logarithms(&value);
         value = normalize_equations(&value);
         value = normalize_fractions_and_roots(&value);
@@ -640,12 +892,31 @@ pub(crate) fn format_transcript(
     // Spoken punctuation is applied after math parsing, so an explicitly
     // dictated full stop cannot be mistaken for an ASR-inserted interruption.
     if text_correction {
-        value = replace_ci(&value, r"\bsigno coma\b", ",");
-        value = replace_ci(&value, r"\bsigno punto\b", ".");
+        value = replace_ci(&value, r"[,\.]?\s*\bsigno coma\b[,.]?", ",");
+        value = replace_ci(&value, r"[,\.]?\s*\bsigno punto\b[,.]?", ".");
     }
 
     value = normalize_spacing(&value);
     if text_correction {
+        if !value.contains(char::is_whitespace)
+            && (value.contains('_') && !value.starts_with("log_")
+                || value.contains("://")
+                || value.contains('\\')
+                || value.contains('@'))
+        {
+            return value;
+        }
+        if format_numbers && grammar!(r"^\d+[,.]\d+$").is_match(&value) {
+            return value;
+        }
+        if math_symbols && !text.to_lowercase().contains("signo punto") {
+            if let Some(expression) = value.strip_suffix('.') {
+                if is_standalone_math_expression(expression) {
+                    value.pop();
+                }
+            }
+        }
+        value = review_prose(&value);
         value = capitalize_sentences(&value);
         value = replace_ci(&value, r"\bLog([₀₁₂₃₄₅₆₇₈₉])", "log$1");
         value = replace_ci(&value, r"\bLog_\(", "log_(");
@@ -655,7 +926,8 @@ pub(crate) fn format_transcript(
                 value.as_str(),
                 "=" | "+" | "−" | "×" | "÷" | "%" | "<" | ">" | "≥" | "≤"
             )
-            && !value.ends_with(['.', '!', '?', ':', ';'])
+            && !value.ends_with(['.', '!', '?', ':', ';', ',', '…', '*'])
+            && !matches!(value.as_str(), "\"" | "'")
         {
             value.push('.');
         }
@@ -668,6 +940,146 @@ mod tests {
     use super::*;
 
     #[test]
+    fn contextual_symbols_and_names() {
+        for (input, expected) in [
+            ("El guitarrista Slash toca muy bien.", "El guitarrista Slash toca muy bien."),
+            ("El precio es veinte coma cinco", "El precio es 20,5."),
+            ("tres coma cero cinco", "3,05"),
+            ("abre paréntesis tres más dos cierra paréntesis por cuatro", "(3 + 2) × 4"),
+            ("dos a la ocho", "2⁸"),
+            ("llego a la una", "Llego a la una."),
+            ("el archivo se llama vozbit punto exe", "El archivo se llama vozbit.exe."),
+            ("archivo punto txt", "archivo.txt"),
+            ("el punto de vista", "El punto de vista."),
+            ("foo_bar.py", "foo_bar.py"),
+            ("hola signo coma cómo estás?", "Hola, ¿cómo estás?"),
+            ("a slash b", "a/b"),
+            ("quiero que coma hoy", "Quiero que coma hoy."),
+        ] {
+            assert_eq!(format_transcript(input, "es", true, true, true), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn protects_technical_content_and_literal_phrases() {
+        for (input, expected) in [
+            (
+                "https://ejemplo.pe/dos/slash",
+                "https://ejemplo.pe/dos/slash",
+            ),
+            (
+                "usa C:\\dos\\archivo.txt y prueba",
+                "Usa C:\\dos\\archivo.txt y prueba.",
+            ),
+            ("miVariable guion bajo dos", "miVariable_dos"),
+            ("a slash b slash c", "a/b/c"),
+            ("precio signo igual 3.14", "Precio = 3.14."),
+            ("tres por cuatro igual a doce", "3 × 4 = 12"),
+            ("tres por cuatro.", "3 × 4"),
+            ("signo más.", "+"),
+            ("signo igual.", "="),
+            ("signo barra.", "/"),
+            (
+                "escribe comilla doble hola comilla doble",
+                "Escribe \"hola\".",
+            ),
+            (
+                "hola signo punto un if abrir paréntesis x cerrar paréntesis",
+                "Hola. if (x)",
+            ),
+            ("tengo dos puntos a favor", "Tengo 2 puntos a favor."),
+            ("lista dos puntos pan y café", "Lista: pan y café."),
+            (
+                "mi correo es ana.dos@ejemplo.pe",
+                "Mi correo es ana.dos@ejemplo.pe.",
+            ),
+            ("hola signo coma amigo", "Hola, amigo."),
+            ("Nombre guión bajo usuario.", "Nombre_usuario"),
+            ("3 por 4 igual a 12.", "3 × 4 = 12"),
+            ("3 por 4 igual a 12 signo punto", "3 × 4 = 12."),
+            (
+                "Abrir interrogación como está cerrar interrogación.",
+                "¿Cómo está?",
+            ),
+            ("O la signo como amigo.", "Hola, amigo."),
+            ("hola signo como equipo", "Hola, equipo."),
+            ("un signo como este", "Un signo como este."),
+            ("tú o la otra persona", "Tú o la otra persona."),
+            ("gracias!", "¡Gracias!"),
+            ("dos por ciento", "2%"),
+            ("pasé por dos calles", "Pasé por 2 calles."),
+            ("ver 2026-12-23 y 0.6.7", "Ver 2026-12-23 y 0.6.7."),
+            (
+                "prueba punto y aparte segunda línea",
+                "Prueba.\nSegunda línea.",
+            ),
+            ("hola. signo punto siguiente", "Hola. Siguiente."),
+            (
+                "abrir interrogación qué tal cerrar interrogación?",
+                "¿Qué tal?",
+            ),
+            (
+                "la pregunta es cómo funciona",
+                "La pregunta es cómo funciona.",
+            ),
+            (
+                "escribe \u{60}dos más dos\u{60} y dos más dos",
+                "Escribe \u{60}dos más dos\u{60} y 2 + 2.",
+            ),
+        ] {
+            assert_eq!(
+                format_transcript(input, "es", true, true, true),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn signs_in_prose_and_technical_spans() {
+        for (input, expected) in [
+            ("signo asterisco", "*"),
+            ("signo guión", "-"),
+            ("guión bajo", "_"),
+            ("slash", "/"),
+            ("barra invertida", "\\"),
+            ("signo multiplicación", "×"),
+            ("signo suma", "+"),
+            ("signo resta", "−"),
+            ("nombre guion bajo usuario", "nombre_usuario"),
+            ("abre comillas hola mundo cierra comillas", "«Hola mundo»."),
+            (
+                "hola, signo coma equipo. abrir exclamación gracias cerrar exclamación.",
+                "Hola, equipo. ¡Gracias!",
+            ),
+            ("cómo estás?", "¿Cómo estás?"),
+            ("bien, pero. quiero seguir", "Bien, pero quiero seguir."),
+            (
+                "el guion de la película es bueno",
+                "El guion de la película es bueno.",
+            ),
+            (
+                "el archivo es prueba_2.txt y 3 más 4 igual a 7",
+                "El archivo es prueba_2.txt y 3 + 4 = 7.",
+            ),
+            (
+                "usa mi guion bajo dato y 3 más 4 igual 7",
+                "Usa mi_dato y 3 + 4 = 7.",
+            ),
+            (
+                "visita https://ejemplo.pe/a_b y usa 3.14",
+                "Visita https://ejemplo.pe/a_b y usa 3.14.",
+            ),
+        ] {
+            assert_eq!(
+                format_transcript(input, "es", true, true, true),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn spoken_punctuation_is_rendered() {
         assert_eq!(
             format_transcript(
@@ -677,7 +1089,7 @@ mod tests {
                 true,
                 true
             ),
-            "Hola, cómo estás?"
+            "Hola, ¿cómo estás?"
         );
     }
 

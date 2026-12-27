@@ -8,6 +8,8 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
+pub(crate) mod learning_memory;
+
 static SCHEMA_READY: Mutex<bool> = Mutex::new(false);
 
 fn valid_appearance_color(value: &str) -> bool {
@@ -55,6 +57,7 @@ struct BackupPayload {
     history: Vec<HistoryItem>,
     dictionary: Vec<DictionaryEntry>,
     suggestions: Vec<(String, String)>,
+    learned_aliases: Vec<DictionaryEntry>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +81,7 @@ pub struct AppSettings {
     format_numbers: bool,
     math_symbols: bool,
     push_to_talk: bool,
+    limit_warning: bool,
     overlay_position: String,
     overlay_opacity: u8,
     start_hidden: bool,
@@ -106,6 +110,7 @@ pub struct SettingsPatch {
     format_numbers: Option<bool>,
     math_symbols: Option<bool>,
     push_to_talk: Option<bool>,
+    limit_warning: Option<bool>,
     overlay_position: Option<String>,
     overlay_opacity: Option<u8>,
     start_hidden: Option<bool>,
@@ -171,6 +176,7 @@ fn open(app: &AppHandle) -> Result<Connection, String> {
              COMMIT;",
             )
             .map_err(|error| format!("No se pudo preparar la base local: {error}"))?;
+        learning_memory::prepare(&connection).map_err(|error| error.to_string())?;
         *schema_ready = true;
     }
     Ok(connection)
@@ -185,6 +191,16 @@ pub(crate) fn read_setting(app: &AppHandle, key: &str) -> Result<Option<String>,
         .map_err(|error| format!("No se pudo leer la configuración local: {error}"))
 }
 
+pub(crate) fn settings_snapshot(app: &AppHandle) -> Result<HashMap<String, String>, String> {
+    read_settings(&open(app)?).map_err(|error| format!("No se pudieron leer los ajustes: {error}"))
+}
+
+fn read_settings(db: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    let mut statement = db.prepare("SELECT key, value FROM settings")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 pub(crate) fn write_setting(app: &AppHandle, key: &str, value: &str) -> Result<(), String> {
     open(app)?
         .execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])
@@ -196,11 +212,12 @@ pub(crate) fn write_setting(app: &AppHandle, key: &str, value: &str) -> Result<(
 pub async fn settings_get(app: AppHandle) -> Result<AppSettings, String> {
     tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_autostart::ManagerExt;
+        let settings = settings_snapshot(&app)?;
         Ok(AppSettings {
-            tutorial_version: read_setting(&app, "tutorial_version")?
+            tutorial_version: settings.get("tutorial_version").cloned()
                 .and_then(|value| value.parse::<u8>().ok())
                 .unwrap_or(0),
-            theme: read_setting(&app, "theme")?
+            theme: settings.get("theme").cloned()
                 .map(|value| {
                     if value == "contrast" {
                         "dark".into()
@@ -210,45 +227,45 @@ pub async fn settings_get(app: AppHandle) -> Result<AppSettings, String> {
                 })
                 .filter(|value| matches!(value.as_str(), "system" | "light" | "dark"))
                 .unwrap_or_else(|| "system".into()),
-            appearance_style: read_setting(&app, "appearance_style")?
+            appearance_style: settings.get("appearance_style").cloned()
                 .filter(|value| matches!(value.as_str(), "default" | "solid" | "gradient"))
                 .unwrap_or_else(|| "default".into()),
-            appearance_color: read_setting(&app, "appearance_color")?
+            appearance_color: settings.get("appearance_color").cloned()
                 .filter(|value| valid_appearance_color(value))
                 .unwrap_or_else(|| "#16843b".into()),
-            appearance_color_end: read_setting(&app, "appearance_color_end")?
+            appearance_color_end: settings.get("appearance_color_end").cloned()
                 .filter(|value| valid_appearance_color(value))
                 .unwrap_or_else(|| "#35bd58".into()),
-            learn_corrections: read_setting(&app, "learn_corrections")?.as_deref() == Some("true")
-                && read_setting(&app, "learning_consent_v048")?.as_deref() == Some("true"),
-            language: read_setting(&app, "language")?.unwrap_or_else(|| "es".into()),
-            transcription_engine: read_setting(&app, "transcription_engine")?
+            learn_corrections: settings.get("learn_corrections").map(String::as_str) == Some("true")
+                && settings.get("learning_consent_v048").map(String::as_str) == Some("true"),
+            language: settings.get("language").cloned().unwrap_or_else(|| "es".into()),
+            transcription_engine: settings.get("transcription_engine").cloned()
                 .filter(|value| matches!(value.as_str(), "whisper" | "parakeet_ultra"))
                 .unwrap_or_else(|| "whisper".into()),
-            preferred_device_id: read_setting(&app, "preferred_device_id")?.unwrap_or_default(),
-            auto_insert: read_setting(&app, "auto_insert")?.as_deref() != Some("false"),
-            auto_save: read_setting(&app, "auto_save")?.as_deref() != Some("false"),
-            private_mode: read_setting(&app, "private_mode")?.as_deref() == Some("true"),
-            append_trailing_space: read_setting(&app, "append_trailing_space")?.as_deref()
+            preferred_device_id: settings.get("preferred_device_id").cloned().unwrap_or_default(),
+            auto_insert: settings.get("auto_insert").map(String::as_str) != Some("false"),
+            auto_save: settings.get("auto_save").map(String::as_str) != Some("false"),
+            private_mode: settings.get("private_mode").map(String::as_str) == Some("true"),
+            append_trailing_space: settings.get("append_trailing_space").map(String::as_str)
                 != Some("false"),
-            transcription_to_clipboard: read_setting(&app, "transcription_to_clipboard")?
-                .as_deref()
+            transcription_to_clipboard: settings.get("transcription_to_clipboard").map(String::as_str)
                 == Some("true"),
-            send_enter_after_paste: read_setting(&app, "send_enter_after_paste")?.as_deref() == Some("true"),
-            text_correction: read_setting(&app, "text_correction")?.as_deref() != Some("false"),
-            format_numbers: read_setting(&app, "format_numbers")?.as_deref() != Some("false"),
-            math_symbols: read_setting(&app, "math_symbols")?.as_deref() != Some("false"),
-            push_to_talk: read_setting(&app, "push_to_talk")?.as_deref() == Some("true"),
-            overlay_position: read_setting(&app, "overlay_position")?
+            send_enter_after_paste: settings.get("send_enter_after_paste").map(String::as_str) == Some("true"),
+            text_correction: settings.get("text_correction").map(String::as_str) != Some("false"),
+            format_numbers: settings.get("format_numbers").map(String::as_str) != Some("false"),
+            math_symbols: settings.get("math_symbols").map(String::as_str) != Some("false"),
+            limit_warning: settings.get("limit_warning").is_some_and(|v| v == "true"),
+            push_to_talk: settings.get("push_to_talk").map(String::as_str) == Some("true"),
+            overlay_position: settings.get("overlay_position").cloned()
                 .filter(|value| matches!(value.as_str(), "top_center" | "center" | "bottom_center"))
                 .unwrap_or_else(|| "center".into()),
-            overlay_opacity: read_setting(&app, "overlay_opacity")?
+            overlay_opacity: settings.get("overlay_opacity").cloned()
                 .and_then(|value| value.parse::<u8>().ok())
                 .filter(|value| (40..=100).contains(value))
                 .unwrap_or(100),
-            start_hidden: read_setting(&app, "start_hidden")?.as_deref() == Some("true"),
+            start_hidden: settings.get("start_hidden").map(String::as_str) == Some("true"),
             launch_at_startup: app.autolaunch().is_enabled().unwrap_or(false),
-            history_limit: read_setting(&app, "history_limit")?
+            history_limit: settings.get("history_limit").cloned()
                 .and_then(|value| value.parse::<i64>().ok())
                 .filter(|value| (5..=500).contains(value))
                 .unwrap_or(20),
@@ -346,8 +363,16 @@ pub async fn settings_patch(app: AppHandle, patch: SettingsPatch) -> Result<(), 
         if let Some(language) = patch.language {
             write_setting(&app, "language", &language)?;
         }
+        if let Some(enabled) = patch.limit_warning {
+            write_setting(&app, "limit_warning", if enabled { "true" } else { "false" })?;
+        }
         if let Some(engine) = patch.transcription_engine {
             write_setting(&app, "transcription_engine", &engine)?;
+            if engine == "whisper" {
+                crate::parakeet::release_if_idle();
+            } else {
+                crate::parakeet::warm(app.clone());
+            }
         }
         if let Some(device) = patch.preferred_device_id {
             write_setting(&app, "preferred_device_id", &device)?;
@@ -506,14 +531,7 @@ pub async fn data_backup_create(app: AppHandle) -> Result<BackupResult, String> 
         })).map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         let dictionary = read_dictionary(&connection)?;
-        let settings = {
-            let mut statement = connection.prepare("SELECT key,value FROM settings ORDER BY key")
-                .map_err(|error| error.to_string())?;
-            let collected = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(|error| error.to_string())?
-                .collect::<Result<HashMap<_, _>, _>>().map_err(|error| error.to_string())?;
-            collected
-        };
+        let settings = read_settings(&connection).map_err(|error| error.to_string())?;
         let suggestions = {
             let mut statement = connection.prepare("SELECT term,replacement FROM suggestions ORDER BY rowid")
                 .map_err(|error| error.to_string())?;
@@ -525,7 +543,8 @@ pub async fn data_backup_create(app: AppHandle) -> Result<BackupResult, String> 
         let created_at_ms = SystemTime::now().duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?.as_millis() as i64;
         let payload = BackupPayload {
-            format: "vozbit-backup-v1", created_at_ms, settings, history,
+            format: "vozbit-backup-v2", created_at_ms, settings, history,
+            learned_aliases: read_learned_aliases(&connection)?,
             dictionary, suggestions,
         };
         let directory = database_path(&app)?.parent().ok_or("Ruta de datos inválida")?.join("backups");
@@ -536,7 +555,7 @@ pub async fn data_backup_create(app: AppHandle) -> Result<BackupResult, String> 
         Ok(BackupResult {
             path: path.to_string_lossy().into_owned(),
             history_entries: payload.history.len(),
-            dictionary_entries: payload.dictionary.len(),
+            dictionary_entries: payload.dictionary.len() + payload.learned_aliases.len(),
         })
     }).await.map_err(|error| format!("El respaldo terminó inesperadamente: {error}"))?
 }
@@ -607,7 +626,7 @@ pub async fn history_delete(app: AppHandle, id: i64) -> Result<(), String> {
 
 fn read_dictionary(connection: &Connection) -> Result<Vec<DictionaryEntry>, String> {
     let mut statement = connection
-        .prepare("SELECT d.term,d.replacement,coalesce(m.source,'manual'),coalesce(m.enabled,1) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE coalesce(m.enabled,1)=1 ORDER BY d.term COLLATE NOCASE LIMIT 500")
+        .prepare("SELECT d.term,d.replacement,coalesce(m.source,'manual'),coalesce(m.enabled,1) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE coalesce(m.enabled,1)=1 ORDER BY d.term COLLATE NOCASE")
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
@@ -629,7 +648,7 @@ pub(crate) fn dictionary_prompt_terms(app: &AppHandle) -> Result<Vec<String>, St
     let mut terms = Vec::new();
     let mut length = 0_usize;
     for entry in entries {
-        if !entry.enabled {
+        if !entry.enabled || matches!(entry.source.as_str(), "punctuation" | "context") {
             continue;
         }
         let candidate = entry.replacement.trim();
@@ -787,13 +806,22 @@ fn apply_entries(entries: &[DictionaryEntry], text: &str) -> Result<DictionaryPr
         .case_insensitive(true)
         .build()
         .map_err(|_| "No se pudo preparar el diccionario".to_string())?;
-    let replacements: HashMap<String, String> = entries
+    let replacements: HashMap<String, &DictionaryEntry> = entries
         .iter()
-        .map(|entry| (entry.term.to_lowercase(), entry.replacement.clone()))
+        .filter(|entry| entry.enabled)
+        .map(|entry| (entry.term.to_lowercase(), entry))
         .collect();
     let mut changes = 0;
+    // The second (dictionary) pass must respect the same spans as the formatter.
+    let mut literals = crate::formatting::technical_literals().find_iter(text).peekable();
     let updated = pattern.replace_all(text, |captures: &Captures<'_>| {
         let found = captures.get(0).unwrap();
+        while literals.peek().is_some_and(|span| span.end() <= found.start()) {
+            literals.next();
+        }
+        if literals.peek().is_some_and(|span| span.start() < found.end()) {
+            return found.as_str().to_owned();
+        }
         let left = text[..found.start()].chars().next_back();
         let right = text[found.end()..].chars().next();
         if left.is_some_and(|c| c.is_alphanumeric() || c == '_')
@@ -803,7 +831,8 @@ fn apply_entries(entries: &[DictionaryEntry], text: &str) -> Result<DictionaryPr
         }
         let replacement = replacements
             .get(&captures[0].to_lowercase())
-            .cloned()
+            .filter(|entry| entry.source != "punctuation" || entry.term == found.as_str())
+            .map(|entry| entry.replacement.clone())
             .unwrap_or_else(|| captures[0].to_string());
         if replacement != found.as_str() {
             changes += 1;
@@ -853,6 +882,10 @@ fn set_word_enabled_in_connection(
 pub(crate) fn apply_dictionary(app: &AppHandle, text: &str) -> Result<DictionaryPreview, String> {
     let connection = open(app)?;
     let aliases = read_learned_aliases(&connection)?;
+    // Keep legacy data recoverable but stop applying unsafe automatic substitutions.
+    let aliases: Vec<_> = aliases.into_iter()
+        .filter(|entry| clear_single_word_correction(&entry.term, &entry.replacement))
+        .collect();
     let alias_preview = apply_entries(&aliases, text)?;
     let entries = read_dictionary(&connection)?;
     let mut preview = apply_entries(&entries, &alias_preview.text)?;
@@ -862,7 +895,7 @@ pub(crate) fn apply_dictionary(app: &AppHandle, text: &str) -> Result<Dictionary
 
 fn read_learned_aliases(connection: &Connection) -> Result<Vec<DictionaryEntry>, String> {
     let mut statement = connection
-        .prepare("SELECT a.term,a.replacement FROM learned_aliases a JOIN dictionary_meta m ON m.term=a.replacement WHERE m.enabled=1 ORDER BY length(a.term) DESC LIMIT 500")
+        .prepare("SELECT a.term,a.replacement FROM learned_aliases a JOIN dictionary_meta m ON m.term=a.replacement WHERE m.enabled=1 ORDER BY length(a.term) DESC")
         .map_err(|error| error.to_string())?;
     let rows = statement
         .query_map([], |row| {
@@ -890,14 +923,19 @@ pub(crate) fn save_auto_learned_word(
     app: &AppHandle,
     observed: &str,
     correct: &str,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let observed = observed.trim();
     let correct = correct.trim();
-    if !safe_learned_word(observed, correct) {
+    if !clear_single_word_correction(observed, correct) {
         return Err("La corrección no es una palabra aprendible".into());
     }
     let mut connection = open(app)?;
+    let settings = read_settings(&connection).map_err(|error| error.to_string())?;
+    if !learning_enabled(&settings) {
+        return Err("El aprendizaje está en pausa.".into());
+    }
     save_auto_learned_word_in_connection(&mut connection, observed, correct)?;
+    let event_id = connection.last_insert_rowid();
     let stored_word: Option<(String, String, i64)> = connection
         .query_row(
             "SELECT d.replacement,coalesce(m.source,''),coalesce(m.enabled,0) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE d.term=?1",
@@ -921,22 +959,10 @@ pub(crate) fn save_auto_learned_word(
     {
         return Err("La corrección no pudo confirmarse después de guardarla".into());
     }
-    Ok(())
+    Ok(event_id)
 }
 
-fn safe_learned_word(observed: &str, correct: &str) -> bool {
-    let valid = |value: &str| {
-        (2..=64).contains(&value.chars().count())
-            && !value.chars().any(char::is_whitespace)
-            && value.chars().all(|character| {
-                character.is_alphanumeric()
-                    || matches!(character, '-' | '_' | '.' | '+' | '#' | '\'' | '’')
-            })
-            && value.chars().any(char::is_alphabetic)
-            && !value.contains("..")
-    };
-    valid(observed) && valid(correct) && observed != correct
-}
+const DICTIONARY_FULL: &str = "El diccionario tiene 500 términos activos. Quita uno para guardar otro.";
 
 fn save_auto_learned_word_in_connection(
     connection: &mut Connection,
@@ -957,6 +983,21 @@ fn save_auto_learned_word_in_connection(
         .map_err(|error| error.to_string())?;
     if protected.as_ref().is_some_and(|(_, enabled)| *enabled == 0) {
         return Err("La palabra está desactivada en el diccionario".into());
+    }
+    if protected.is_none() {
+        let active: i64 = tx.query_row(
+            "SELECT count(*) FROM dictionary d LEFT JOIN dictionary_meta m ON m.term=d.term WHERE coalesce(m.enabled,1)=1",
+            [], |row| row.get(0)
+        ).map_err(|e| e.to_string())?;
+        if active >= 500 { return Err(DICTIONARY_FULL.into()); }
+    }
+    let conflict: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dictionary WHERE term=?1 AND term<>?2)
+         OR EXISTS(SELECT 1 FROM learned_aliases WHERE term=?1 AND replacement<>?2)",
+        params![observed, correct], |r| r.get(0)
+    ).map_err(|e|e.to_string())?;
+    if conflict {
+        return Err("La palabra ya tiene una regla. Revísala en Diccionario.".into());
     }
     let manual = protected
         .as_ref()
@@ -983,62 +1024,89 @@ fn save_auto_learned_word_in_connection(
         params![observed, correct, timestamp],
     )
     .map_err(|error| error.to_string())?;
+    learning_memory::remember(&tx, "alias", observed, correct).map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM suggestions WHERE term=?1", [observed])
         .map_err(|error| error.to_string())?;
 
-    let overflow: Vec<String> = {
-        let mut statement = tx
-            .prepare("SELECT term FROM auto_learned_words ORDER BY last_used_at_ms DESC,added_at_ms DESC LIMIT -1 OFFSET 300")
-            .map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map([], |row| row.get(0))
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        rows
-    };
-    for term in overflow {
-        tx.execute("DELETE FROM learned_aliases WHERE replacement=?1", [&term])
-            .map_err(|error| error.to_string())?;
-        tx.execute("DELETE FROM auto_learned_words WHERE term=?1", [&term])
-            .map_err(|error| error.to_string())?;
-        tx.execute(
-            "DELETE FROM dictionary_meta WHERE term=?1 AND source='learned'",
-            [&term],
-        )
-        .map_err(|error| error.to_string())?;
-        tx.execute(
-            "DELETE FROM dictionary WHERE term=?1 AND replacement=term",
-            [&term],
-        )
-        .map_err(|error| error.to_string())?;
-    }
     tx.commit().map_err(|error| error.to_string())
 }
 
-pub(crate) fn queue_learning_suggestion(
-    app: &AppHandle,
-    term: &str,
-    replacement: &str,
-) -> Result<(), String> {
-    if !reviewable_correction(term, replacement) {
-        return Ok(());
+fn punctuation_context(before: &str, after: &str) -> bool {
+    // The observer supplies up to two surrounding words on either side.
+    // Require one internal punctuation edit only, with identical words and case.
+    fn parts(text: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+        let mut words = Vec::new();
+        let mut marks = Vec::new();
+        for token in text.split(' ') {
+            let word = token.trim_end_matches([',', '.', ';']);
+            if word.is_empty() || !word.chars().all(char::is_alphabetic)
+                || token.len() > word.len() + 1 { return None; }
+            words.push(word);
+            marks.push(&token[word.len()..]);
+        }
+        Some((words, marks))
     }
-    let connection = open(app)?;
-    connection
-        .execute(
-            "INSERT INTO suggestions(term,replacement) VALUES(?1,?2) ON CONFLICT(term) DO UPDATE SET replacement=excluded.replacement",
-            params![term.trim(), replacement.trim()],
-        )
-        .map_err(|error| error.to_string())?;
-    connection
-        .execute("DELETE FROM suggestions WHERE rowid NOT IN (SELECT rowid FROM suggestions ORDER BY rowid DESC LIMIT 100)", [])
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    let (Some((old, a)), Some((new, b))) = (parts(before), parts(after)) else { return false };
+    (3..=5).contains(&old.len()) && old == new && a.last() == b.last()
+        && a.iter().zip(b.iter()).filter(|(x, y)| x != y).count() == 1
 }
 
-#[cfg(test)]
-fn clear_single_word_correction(term: &str, replacement: &str) -> bool {
+pub(crate) fn learning_enabled(settings: &HashMap<String, String>) -> bool {
+    let enabled = |key: &str| settings.get(key).is_some_and(|value| value == "true");
+    !enabled("private_mode") && enabled("learn_corrections") && enabled("learning_consent_v048")
+}
+
+pub(crate) fn queue_learning_suggestion(
+    app: &AppHandle, term: &str, replacement: &str,
+) -> Result<Option<i64>, String> {
+    let mut db = open(app)?;
+    if !learning_enabled(&read_settings(&db).map_err(|e| e.to_string())?) {
+        return Ok(None);
+    }
+    let saved = record_suggestion(&mut db, term.trim(), replacement.trim())
+        .map_err(|error| error.to_string())?;
+    Ok(saved.then(|| db.last_insert_rowid()))
+}
+
+fn record_suggestion(db: &mut Connection, term: &str, replacement: &str) -> rusqlite::Result<bool> {
+    if !reviewable_correction(term, replacement) { return Ok(false); }
+    let tx = db.transaction()?;
+    let source = if punctuation_context(term, replacement) {
+        Some("punctuation")
+    } else if learning_memory::contextual_edit(term, replacement) {
+        Some("context")
+    } else { None };
+    let repeated = source.is_some() && tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM suggestions WHERE term=?1 COLLATE BINARY AND replacement=?2)
+         AND NOT EXISTS(SELECT 1 FROM dictionary WHERE term=?1 OR term=?2)
+         AND NOT EXISTS(SELECT 1 FROM dictionary_meta WHERE term=?1)
+         AND (SELECT count(*) FROM dictionary d LEFT JOIN dictionary_meta m ON d.term=m.term WHERE coalesce(m.enabled,1)=1) < 500",
+        params![term, replacement], |row| row.get::<_, bool>(0))?;
+    if repeated {
+        tx.execute("INSERT INTO dictionary(term,replacement) VALUES(?1,?2)", params![term, replacement])?;
+        let kind = source.expect("repeated corrections have a source");
+        tx.execute("INSERT INTO dictionary_meta(term,source,enabled) VALUES(?1,?2,1)", params![term,kind])?;
+        learning_memory::remember(&tx, kind, term, replacement)?;
+        tx.execute("DELETE FROM suggestions WHERE term=?1", [term])?;
+    } else {
+        tx.execute(
+            "INSERT INTO suggestions(term,replacement) VALUES(?1,?2) ON CONFLICT(term) DO UPDATE SET term=excluded.term,replacement=excluded.replacement",
+            params![term, replacement],
+        )?;
+        tx.execute("DELETE FROM suggestions WHERE rowid NOT IN (SELECT rowid FROM suggestions ORDER BY rowid DESC LIMIT 100)", [])?;
+    }
+    tx.commit()?;
+    Ok(repeated)
+}
+
+fn sensitive_word(word: &str) -> bool {
+    matches!(word, "no"|"sí"|"si"|"antes"|"después"|"sin"|"con"|"menos"|"más"|"jamás"|
+        "lunes"|"martes"|"miércoles"|"miercoles"|"jueves"|"viernes"|"sábado"|"sabado"|"domingo"|
+        "enero"|"febrero"|"marzo"|"abril"|"mayo"|"junio"|"julio"|"agosto"|"septiembre"|"octubre"|"noviembre"|"diciembre"|
+        "hoy"|"ayer"|"mañana"|"nunca"|"siempre"|"tampoco"|"también"|"ninguno"|"ninguna") || crate::formatting::is_number_word(word)
+}
+
+pub(crate) fn clear_single_word_correction(term: &str, replacement: &str) -> bool {
     let old_len = term.chars().count();
     let new_len = replacement.chars().count();
     if !(3..=32).contains(&old_len)
@@ -1049,28 +1117,35 @@ fn clear_single_word_correction(term: &str, replacement: &str) -> bool {
     {
         return false;
     }
-    if replacement
-        .chars()
-        .all(|character| !character.is_lowercase())
-        || replacement.chars().skip(1).any(char::is_uppercase)
-    {
-        return true;
+    let old = term.to_lowercase();
+    let new = replacement.to_lowercase();
+    if old == new {
+        return replacement.chars().skip(1).any(char::is_uppercase);
     }
-
-    // Only an edit of the freshly dictated word can reach this function. Do not
-    // turn short words or ordinary singular/plural edits into global rules.
+    if sensitive_word(&old) || sensitive_word(&new) {
+        return false;
+    }
+    if replacement.chars().skip(1).any(char::is_uppercase) {
+        return (new.starts_with(&old) && old_len >= 3)
+            || (old == "rook" && new == "ruc");
+    }
+    // Keep common short distinctions (sí/si, tú/tu, está/esta) out of global rules.
+    if old_len == new_len && old_len >= 6 && new.contains(['á','é','í','ó','ú']) {
+        let plain = new.replace('á', "a").replace('é', "e").replace('í', "i")
+            .replace('ó', "o").replace('ú', "u");
+        if plain == old { return true; }
+    }
     if old_len < 6 || new_len < 6 {
         return false;
     }
-    let old = term.to_lowercase();
-    let new = replacement.to_lowercase();
     let shared_prefix = old
         .chars()
         .zip(new.chars())
         .take_while(|(a, b)| a == b)
         .count();
-    if old == new
-        || shared_prefix < 3
+    let shared_suffix = old.chars().rev().zip(new.chars().rev())
+        .take_while(|(a, b)| a == b).count();
+    if (shared_prefix < 3 && (shared_prefix < 2 || shared_suffix < 5))
         || old.starts_with(&new)
         || new.starts_with(&old)
         || (old_len == new_len && shared_prefix >= old_len.saturating_sub(2))
@@ -1278,6 +1353,63 @@ fn save_observed_correction_in_connection(
 #[cfg(test)]
 mod learning_tests {
     #[test]
+    fn repeated_word_is_learned_in_its_phrase_only() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE suggestions(term TEXT PRIMARY KEY COLLATE NOCASE,replacement TEXT);
+            CREATE TABLE dictionary(term TEXT PRIMARY KEY COLLATE NOCASE,replacement TEXT NOT NULL);
+            CREATE TABLE dictionary_meta(term TEXT PRIMARY KEY COLLATE NOCASE,source TEXT,enabled INTEGER);").unwrap();
+        let before = "en el kiosco verde";
+        let after = "en el quiosco verde";
+        assert!(!super::record_suggestion(&mut db,before,after).unwrap());
+        assert!(super::record_suggestion(&mut db,before,after).unwrap());
+        let rules = super::read_dictionary(&db).unwrap();
+        let event_id = db.last_insert_rowid();
+        super::learning_memory::undo(&mut db, event_id).unwrap();
+        assert!(super::read_dictionary(&db).unwrap().is_empty());
+        assert!(super::learning_memory::undo(&mut db, event_id).is_err());
+        assert_eq!(apply_entries(&rules, "Estoy en el kiosco verde.").unwrap().text, "Estoy en el quiosco verde.");
+        assert_eq!(apply_entries(&rules, "Veo un kiosco azul.").unwrap().changes,0);
+        for (old,new) in [("el lunes próximo","el martes próximo"),("yo sí quiero","yo no quiero"),
+            ("son tres personas","son dos personas"),("la clase empieza","la clase termina"),
+            ("mi profesor llega","mi profesora llega"),("en enero viene","en febrero viene")] {
+            for _ in 0..2 { assert!(!super::record_suggestion(&mut db,old,new).unwrap()); }
+        }
+    }
+
+    #[test]
+    fn only_repeated_unambiguous_punctuation_is_promoted() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE suggestions(term TEXT PRIMARY KEY COLLATE NOCASE,replacement TEXT);
+            CREATE TABLE dictionary(term TEXT PRIMARY KEY COLLATE NOCASE,replacement TEXT);
+            CREATE TABLE dictionary_meta(term TEXT PRIMARY KEY COLLATE NOCASE,source TEXT,enabled INTEGER);").unwrap();
+        let before = "Hola amigo cómo";
+        let after = "Hola, amigo cómo";
+        assert!(!super::record_suggestion(&mut db, before, after).unwrap());
+        assert!(super::read_dictionary(&db).unwrap().is_empty());
+        assert!(super::record_suggestion(&mut db, before, after).unwrap());
+        let entries = super::read_dictionary(&db).unwrap();
+        assert_eq!(apply_entries(&entries, before).unwrap().text, after);
+        for (a,b) in [(after,before), ("Hola amigo", "Hola, amigo"),
+            ("precio es 12", "precio es 13"), ("ayer vino Juan", "ayer, vino Pedro"),
+            ("ya está listo", "ya está listo."), ("Hola amigo cómo", "Hola. amigo cómo")] {
+            for _ in 0..2 { assert!(!super::record_suggestion(&mut db, a, b).unwrap()); }
+        }
+        assert_eq!(super::read_dictionary(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn learned_punctuation_must_match_the_exact_context() {
+        let entries = [DictionaryEntry {
+            term: "Hola amigo cómo".into(), replacement: "Hola, amigo cómo".into(),
+            source: "punctuation".into(), enabled: true,
+        }];
+        assert_eq!(apply_entries(&entries, "Hola amigo cómo estás").unwrap().text, "Hola, amigo cómo estás");
+        for text in ["Hola amigo mío", "HOLA AMIGO CÓMO", "Hola amigo cómo_1", "Hola, amigo cómo"] {
+            assert_eq!(apply_entries(&entries, text).unwrap().text, text);
+        }
+    }
+
+    #[test]
     fn automatic_enter_is_optional_and_accepts_only_boolean_settings(){
         let empty:super::SettingsPatch=serde_json::from_str("{}").unwrap();assert_eq!(empty.send_enter_after_paste,None);
         for enabled in [false,true]{let patch:super::SettingsPatch=serde_json::from_value(serde_json::json!({"send_enter_after_paste":enabled})).unwrap();assert_eq!(patch.send_enter_after_paste,Some(enabled));}
@@ -1313,6 +1445,25 @@ mod learning_tests {
     }
 
     #[test]
+    fn settings_snapshot_reads_values_from_a_single_database() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+            INSERT INTO settings VALUES ('language','es'),('private_mode','true');").unwrap();
+        let settings = super::read_settings(&db).unwrap();
+        assert_eq!(settings["language"], "es");
+        assert_eq!(settings["private_mode"], "true");
+        assert!(!settings.contains_key("send_enter_after_paste"));
+        let mut settings = settings;
+        settings.insert("learn_corrections".into(), "true".into());
+        settings.insert("learning_consent_v048".into(), "true".into());
+        assert!(!super::learning_enabled(&settings));
+        settings.remove("private_mode");
+        assert!(super::learning_enabled(&settings));
+        settings.remove("learning_consent_v048");
+        assert!(!super::learning_enabled(&settings));
+    }
+
+    #[test]
     fn numerical_edits_need_context_and_review() {
         assert!(!reviewable_correction("13x", "3x"));
         assert!(reviewable_correction(
@@ -1339,6 +1490,20 @@ mod learning_tests {
         assert!(is_vocabulary_prompt_term("PostgreSQL"));
         assert!(!is_vocabulary_prompt_term("ecuación es 3x + 4"));
         assert!(!is_vocabulary_prompt_term("10409027276"));
+    }
+
+    #[test]
+    fn dictionary_skips_technical_literals_even_inside_sentences() {
+        let rules = [DictionaryEntry {
+            term: "postgre".into(), replacement: "PostgreSQL".into(),
+            source: "learned_alias".into(), enabled: true,
+        }];
+        let preview = apply_entries(&rules,
+            r"postgre y https://site/postgre o postgre@ejemplo.com, postgre.py, C:\postgre\db y `postgre`."
+        ).unwrap();
+        assert_eq!(preview.text, r"PostgreSQL y https://site/postgre o postgre@ejemplo.com, postgre.py, C:\postgre\db y `postgre`."
+        );
+        assert_eq!(preview.changes, 1);
     }
 
     #[test]
@@ -1462,6 +1627,28 @@ mod learning_tests {
             )
             .unwrap();
         assert_eq!(alias, "RUC");
+        save_auto_learned_word_in_connection(&mut db, "Ruk", "RUC").unwrap();
+        let event_id = db.last_insert_rowid();
+        super::learning_memory::undo(&mut db,event_id).unwrap();
+        let remaining = read_learned_aliases(&db).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].term, "Rook");
+        let first = db.query_row("SELECT id FROM learning_actions WHERE term='Rook'", [], |r| r.get(0)).unwrap();
+        super::learning_memory::undo(&mut db, first).unwrap();
+        assert!(super::read_dictionary(&db).unwrap().is_empty());
+        save_auto_learned_word_in_connection(&mut db, "Rook", "RUC").unwrap();
+        assert!(super::learning_memory::undo(&mut db, first).is_err());
+        assert!(super::learning_memory::undo(&mut db,event_id).is_err());
+        for n in 0..300 {
+            save_auto_learned_word_in_connection(&mut db, &format!("variant{n}"), &format!("word{n}")).unwrap();
+        }
+        assert_eq!(read_learned_aliases(&db).unwrap().len(), 301);
+        for n in 300..499 {
+            save_auto_learned_word_in_connection(&mut db, &format!("variant{n}"), &format!("word{n}")).unwrap();
+        }
+        assert!(save_auto_learned_word_in_connection(&mut db, "next", "other").is_err());
+        assert_eq!(super::read_dictionary(&db).unwrap().len(), 500);
+        assert!(super::read_dictionary(&db).unwrap().iter().any(|word| word.term == "RUC"));
     }
 
     #[test]
@@ -1492,6 +1679,10 @@ mod learning_tests {
             .unwrap();
         assert_eq!(source, "manual");
         assert_eq!(alias, "PostgreSQL");
+        let previous_id = db.last_insert_rowid();
+        super::learning_memory::undo(&mut db, previous_id).unwrap();
+        assert_eq!(super::read_dictionary(&db).unwrap()[0].source, "manual");
+        assert!(read_learned_aliases(&db).unwrap().is_empty());
         save_auto_learned_word_in_connection(&mut db, "postgre", "PostgreSQL").unwrap();
         assert_eq!(
             apply_entries(&read_learned_aliases(&db).unwrap(), "Uso postgre hoy.")
@@ -1554,7 +1745,7 @@ pub async fn dictionary_review(
     accept: bool,
 ) -> Result<(), String> {
     if accept {
-        if safe_learned_word(term.trim(), replacement.trim()) {
+        if clear_single_word_correction(term.trim(), replacement.trim()) && learning_enabled(&settings_snapshot(&app)?) {
             save_auto_learned_word(&app, &term, &replacement)?;
         } else {
             dictionary_upsert(app.clone(), term.clone(), replacement).await?;

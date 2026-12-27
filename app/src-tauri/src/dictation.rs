@@ -28,6 +28,7 @@ struct Session {
     task: tauri::async_runtime::JoinHandle<Result<CapturedInput, String>>,
     target_tracker: Option<delivery::TargetTracker>,
     auto_insert: bool,
+    literal: bool,
     language: String,
     engine: TranscriptionEngine,
     prefetch: Option<streaming::StreamSession>,
@@ -60,6 +61,50 @@ pub struct DictationResult {
     post_release_ms: u128,
     prefetched_segments: u32,
     streaming_used: bool,
+    timing: Option<ReleaseTiming>,
+}
+
+#[derive(Clone, Serialize)]
+struct ReleaseTiming {
+    capture_ms: u128,
+    recognition_ms: u128,
+    dictionary_ms: u128,
+    delivery_ms: u128,
+    fallback: Option<&'static str>,
+}
+
+fn finalize_text(
+    text: &mut String, engine_text: String, literal: bool,
+    apply: impl FnOnce(&str) -> Result<storage::DictionaryPreview, String>,
+) -> (usize, Option<String>) {
+    if literal {
+        *text = engine_text;
+        return (0, None);
+    }
+    match apply(text) {
+        Ok(preview) => {
+            *text = preview.text;
+            (preview.changes, None)
+        }
+        Err(error) => (0, Some(format!("El texto se obtuvo, pero no se pudo aplicar el diccionario: {error}"))),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn literal_preserves_engine_output_and_does_not_affect_next_dictation() {
+    let original = "dos elevado a ocho y girosol";
+    let formatted = crate::formatting::format_transcript(original,"es",true,true,true);
+    assert!(formatted.contains("2⁸"));
+    let mut text = formatted.clone();
+    assert_eq!(finalize_text(&mut text, original.into(), true, |_| panic!("literal applied dictionary")), (0,None));
+    assert_eq!(text, original);
+    text = formatted;
+    let result = finalize_text(&mut text, original.into(), false, |value| {
+        Ok(storage::DictionaryPreview { text: value.replace("girosol","girasol"), changes: 1 })
+    });
+    assert_eq!(result,(1,None));
+    assert!(text.contains("2⁸") && text.contains("girasol"));
 }
 
 fn take_session(state: &DictationState) -> Result<Session, String> {
@@ -144,10 +189,10 @@ fn show_overlay(app: &AppHandle, target: Option<DeliveryTarget>) -> Result<(), S
         .as_deref()
         == Some("true");
     let _ = app.emit("overlay://config", OverlayConfig { hold });
+    OVERLAY_GENERATION.fetch_add(1, Ordering::AcqRel);
     window
         .show()
         .map_err(|error| format!("No se pudo mostrar el indicador visual de grabación: {error}"))?;
-    OVERLAY_GENERATION.fetch_add(1, Ordering::AcqRel);
     let _ = app.emit("dictation://state", "recording");
     Ok(())
 }
@@ -218,10 +263,14 @@ pub(crate) fn hide_overlay(app: &AppHandle) {
 fn show_overlay_error(app: &AppHandle, message: &'static str) {
     let _ = app.emit("overlay://message", message);
     let _ = app.emit("dictation://state", "error");
+    hide_overlay_later(app, ERROR_DISPLAY_TIME);
+}
+
+fn hide_overlay_later(app: &AppHandle, delay: Duration) {
     let generation = OVERLAY_GENERATION.load(Ordering::Acquire);
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(ERROR_DISPLAY_TIME);
+        std::thread::sleep(delay);
         if OVERLAY_GENERATION.load(Ordering::Acquire) == generation {
             hide_overlay(&app);
             let _ = app.emit("dictation://state", "idle");
@@ -236,6 +285,7 @@ pub async fn dictation_start(
     last_audio: State<'_, LastAudioState>,
     device_id: Option<String>,
     delivery_requested: bool,
+    literal: Option<bool>,
     language: String,
 ) -> Result<DictationStart, String> {
     if !matches!(language.as_str(), "auto" | "es" | "en") {
@@ -307,6 +357,7 @@ pub async fn dictation_start(
             task,
             target_tracker,
             auto_insert,
+            literal: literal.unwrap_or(false),
             language,
             engine,
             prefetch,
@@ -380,6 +431,7 @@ pub async fn dictation_stop(
     let indicator_visible = session.indicator_visible;
     let target_tracker = session.target_tracker;
     let auto_insert = session.auto_insert;
+    let literal = session.literal;
     let session_language = session.language;
     let engine = session.engine;
     let prefetched_segments = session
@@ -421,11 +473,14 @@ pub async fn dictation_stop(
             };
         }
         let worker_app = app.clone();
-        let (transcript, dictionary_changes, dictionary_warning, delivery, streaming_used) =
+        let recognition_start = Instant::now();
+        let (transcript, dictionary_changes, dictionary_warning, delivery, streaming_used, timing) =
             tauri::async_runtime::spawn_blocking(move || {
                 if SESSION_CANCELLED.load(Ordering::Acquire) {
                     return Err("Dictado cancelado".into());
                 }
+                let mut fallback = (engine == TranscriptionEngine::ParakeetUltra && parakeet_session.is_none())
+                    .then_some("sesión anticipada no disponible");
                 let (mut transcript, streaming_used) = if let Some(anticipated) = parakeet_session {
                     match anticipated.finish(captured.result.input_frames) {
                         Ok(result) => (
@@ -439,15 +494,20 @@ pub async fn dictation_stop(
                             )?,
                             true,
                         ),
-                        Err(_) if !SESSION_CANCELLED.load(Ordering::Acquire) => (
-                            transcription::transcribe_pcm_with_engine(
+                        Err(error) if !SESSION_CANCELLED.load(Ordering::Acquire) => {
+                            // Never send text, audio, paths or worker output to diagnostics.
+                            fallback = Some(if error.contains("unión") { "unión sin confirmar" }
+                                else if error.contains("completo") { "audio incompleto" }
+                                else if error.contains("intervalo") { "intervalo sin reconocer" }
+                                else { "motor o marcas de tiempo" });
+                            (transcription::transcribe_pcm_with_engine(
                                 &worker_app,
                                 &captured.samples,
                                 &language,
                                 engine,
                             )?,
-                            false,
-                        ),
+                            false)
+                        }
                         Err(_) => return Err("Dictado cancelado".into()),
                     }
                 } else {
@@ -518,17 +578,11 @@ pub async fn dictation_stop(
                 if SESSION_CANCELLED.load(Ordering::Acquire) {
                     return Err("Dictado cancelado".into());
                 }
-                let mut changes = 0;
-                let warning = match storage::apply_dictionary(&worker_app, &transcript.text) {
-                    Ok(preview) => {
-                        transcript.text = preview.text;
-                        changes = preview.changes;
-                        None
-                    }
-                    Err(error) => Some(format!(
-                        "El texto se obtuvo, pero no se pudo aplicar el diccionario: {error}"
-                    )),
-                };
+                let dictionary_start = Instant::now();
+                let (changes, warning) = finalize_text(
+                    &mut transcript.text, std::mem::take(&mut transcript.engine_text), literal,
+                    |text| storage::apply_dictionary(&worker_app, text),
+                );
                 if SESSION_CANCELLED.load(Ordering::Acquire) {
                     return Err("Dictado cancelado".into());
                 }
@@ -538,13 +592,14 @@ pub async fn dictation_stop(
                 if SESSION_CANCELLED.load(Ordering::Acquire) {
                     return Err("Dictado cancelado".into());
                 }
+                let delivery_start = Instant::now();
                 let delivery_target = target_tracker
                     .as_ref()
                     .and_then(delivery::TargetTracker::freeze);
                 let delivery = if auto_insert {
                     let mut delivered_text = transcript.text.clone();
-                    if storage::read_setting(&worker_app, "append_trailing_space")?.as_deref()
-                        != Some("false")
+                    let settings = storage::settings_snapshot(&worker_app)?;
+                    if !literal && settings.get("append_trailing_space").is_none_or(|value| value != "false")
                     {
                         delivered_text.push(' ');
                     }
@@ -552,12 +607,11 @@ pub async fn dictation_stop(
                         target_tracker.as_ref(),
                         delivery_target,
                         &delivered_text,
-                        storage::read_setting(&worker_app, "transcription_to_clipboard")?
-                            .as_deref()
-                            == Some("true"),
+                        settings.get("transcription_to_clipboard").is_some_and(|value| value == "true"),
                     );
                     delivery::maybe_enter(target_tracker.as_ref(),delivery_target,&mut status,
-                        storage::read_setting(&worker_app,"send_enter_after_paste")?.as_deref()==Some("true"));
+                        settings.get("send_enter_after_paste").is_some_and(|value| value == "true")
+                        && storage::read_setting(&worker_app, "send_enter_after_paste").ok().flatten().as_deref() == Some("true"));
                     if status.code.as_deref()==Some("AUTO_ENTER_SKIPPED"){
                         crate::notice::show(&worker_app,status.reason.as_deref().unwrap_or("Puedes enviar el texto manualmente"));
                     }
@@ -565,7 +619,7 @@ pub async fn dictation_stop(
                     // confirms it. Let the observer verify the actual field contents instead
                     // of suppressing learning on a false-negative delivery acknowledgement.
                     let delivery_target=status.actual_target();
-                    if let Some(pid) = delivery::process_id(delivery_target) {
+                    if let Some(pid) = delivery::process_id(delivery_target).filter(|_| !literal) {
                         crate::learning::observe(&worker_app, pid, &delivered_text,status.observation());
                     }
                     status
@@ -574,9 +628,16 @@ pub async fn dictation_stop(
                 };
                 if indicator_visible && (!auto_insert || delivery.verified) {
                     let _ = worker_app.emit("dictation://state", "done");
-                    std::thread::sleep(Duration::from_millis(220));
+                    hide_overlay_later(&worker_app, Duration::from_millis(220));
                 }
-                Ok::<_, String>((transcript, changes, warning, delivery, streaming_used))
+                let timing = ReleaseTiming {
+                    capture_ms: recognition_start.duration_since(released_at).as_millis(),
+                    recognition_ms: dictionary_start.duration_since(recognition_start).as_millis(),
+                    dictionary_ms: delivery_start.duration_since(dictionary_start).as_millis(),
+                    delivery_ms: delivery_start.elapsed().as_millis(),
+                    fallback,
+                };
+                Ok::<_, String>((transcript, changes, warning, delivery, streaming_used, timing))
             })
             .await
             .map_err(|error| format!("La inferencia terminó inesperadamente: {error}"))??;
@@ -590,6 +651,7 @@ pub async fn dictation_stop(
             post_release_ms: released_at.elapsed().as_millis(),
             prefetched_segments,
             streaming_used,
+            timing: Some(timing),
         })
     }
     .await;
@@ -614,6 +676,7 @@ pub async fn dictation_stop(
                     .unwrap_or("No se pudo entregar. Copia el texto desde Inicio."),
             );
         }
+        Ok(_) if indicator_visible => {}
         Ok(_) => {
             hide_overlay(&app);
             let _ = app.emit("dictation://state", "idle");
@@ -670,17 +733,10 @@ pub async fn dictation_reprocess(
         }
         let captured_seconds = samples.len() as f64 / 16_000.0;
         let mut transcript = transcription::transcribe_pcm(&worker_app, &samples, &language)?;
-        let mut dictionary_changes = 0;
-        let dictionary_warning = match storage::apply_dictionary(&worker_app, &transcript.text) {
-            Ok(preview) => {
-                transcript.text = preview.text;
-                dictionary_changes = preview.changes;
-                None
-            }
-            Err(error) => Some(format!(
-                "El texto se obtuvo, pero no se pudo aplicar el diccionario: {error}"
-            )),
-        };
+        let (dictionary_changes, dictionary_warning) = finalize_text(
+            &mut transcript.text, std::mem::take(&mut transcript.engine_text), false,
+            |text| storage::apply_dictionary(&worker_app, text),
+        );
         Ok::<_, String>(DictationResult {
             transcript,
             captured_seconds,
@@ -691,6 +747,7 @@ pub async fn dictation_reprocess(
             post_release_ms: released_at.elapsed().as_millis(),
             prefetched_segments: 0,
             streaming_used: false,
+            timing: None,
         })
     })
     .await

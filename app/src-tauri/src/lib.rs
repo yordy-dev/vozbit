@@ -132,6 +132,7 @@ pub fn run() {
                 }
             });
             shortcut::register(app.handle());
+            formatting::prepare();
             if transcription::selected_engine(app.handle()).ok() == Some(transcription::TranscriptionEngine::ParakeetUltra) {
                 parakeet::warm(app.handle().clone());
             }
@@ -267,6 +268,8 @@ pub fn run() {
             shortcut::shortcut_capture,
             shortcut::shortcut_action_update,
             storage::dictionary_list,
+            storage::learning_memory::learning_recent,
+            storage::learning_memory::learning_undo,
             storage::dictionary_word_set_enabled,
             storage::dictionary_upsert,
             storage::dictionary_delete,

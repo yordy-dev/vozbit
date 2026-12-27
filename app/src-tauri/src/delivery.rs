@@ -485,7 +485,7 @@ mod tests {
         } else {
             child_pid
         };
-        let tracker = TargetTracker::start();
+        let tracker = TargetTracker::start().begin();
         if browser {
             std::fs::write(directory.join("enfocar"), "").unwrap();
             for _ in 0..150 {
@@ -504,7 +504,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             target = tracker.snapshot();
         }
-        let target = target.expect("No se identificó el editor de prueba");
+        let target = tracker.freeze().expect("No se identificó el editor de prueba");
         assert_eq!(
             target.pid, expected_pid,
             "El foco no está en el editor aislado; no se insertará texto en otra aplicación"
@@ -514,7 +514,8 @@ mod tests {
             + "Fin del dictado.";
         let clipboard_before = crate::clipboard_paste::read_text_for_test();
         let started = Instant::now();
-        let status = deliver(Some(&tracker), Some(target), &text, false);
+        // Never retarget a test payload to a user window after a focus change.
+        let status = deliver_once(Some(&tracker), Some(target), &text, false);
         let elapsed = started.elapsed().as_millis();
         assert!(status.sent, "{:?}", status.reason);
         let expected = format!("Destino: {text}").replace("\r\n", "\n");
@@ -1218,8 +1219,11 @@ fn deliver_once(
     if !native_edit(target) && (unsafe{GetForegroundWindow()} as usize!=target.hwnd || !matches!(tracker.verify(target),FocusVerification::Matched)){
         return manual("TARGET_FOCUS_CHANGED","El campo cambió antes del pegado; el dictado sigue disponible en Vozbit");
     }
-    let expected=tracker.expected(target,text);
+    // The observation already carries the exact post-insertion value. Avoid a
+    // second UI Automation roundtrip unless the editor lacks an observation.
     let observation=tracker.observation(target,text);
+    let expected=observation.as_ref().map(|anchor| anchor.baseline.clone())
+        .or_else(|| tracker.expected(target,text));
     let events = [
         key_event(VK_CONTROL, false),
         key_event(VK_V, false),
@@ -1270,7 +1274,7 @@ fn deliver_once(
     }
     let started = Instant::now();
     let mut verified = false;
-    while started.elapsed() < Duration::from_millis(900) {
+    while expected.is_some() && started.elapsed() < Duration::from_millis(900) {
         std::thread::sleep(Duration::from_millis(20));
         match expected.as_deref().and_then(|expected|native_contains(target, expected).or_else(|| tracker.contains(target, expected))) {
             Some(true) => {

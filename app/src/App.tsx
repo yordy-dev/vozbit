@@ -22,6 +22,7 @@ type Repair = "engine" | "microphone" | ShortcutAction;
 
 const shortcutNames: Record<ShortcutAction, string> = {
   transcription: "dictar",
+  literal: "dictar literalmente",
   cancel: "cancelar el dictado",
   reprocess: "reprocesar el audio",
   learn_selected: "aprender una palabra",
@@ -47,6 +48,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   format_numbers: true,
   math_symbols: true,
   push_to_talk: false,
+  limit_warning: false,
   overlay_position: "center",
   overlay_opacity: 100,
   start_hidden: false,
@@ -111,12 +113,13 @@ export default function App() {
   const compactPosition = useRef<PhysicalPosition | null>(null);
   const wasExpanded = useRef(false);
   const dictationStateRef = useRef<DictationState>("idle");
+  const literalRef = useRef(false);
   const stopOnReadyRef = useRef(false);
   const cancelOnReadyRef = useRef(false);
 
   const modelsReady = isEngineReady(settings.transcription_engine, model);
   const shortcut = shortcuts?.transcription ?? null;
-  const unavailableShortcut = shortcuts && (Object.keys(shortcutNames) as ShortcutAction[]).find(action => !shortcuts[action].registered);
+  const unavailableShortcut = shortcuts && (Object.keys(shortcutNames) as ShortcutAction[]).find(action => shortcuts[action]?.registered === false);
   const expanded = view === "settings" || view === "help" || view === "about";
 
   function updateDictationState(value: DictationState) {
@@ -256,19 +259,16 @@ export default function App() {
     else if (dictationStateRef.current === "recording") void finishDictation();
   });
 
-  const handleShortcutState = useEffectEvent((state: "pressed" | "released") => {
-    if (!settings.push_to_talk) {
-      if (state === "pressed") {
-        if (dictationStateRef.current === "idle" && !capturingShortcut()) void beginDictation(true);
-        else if (dictationStateRef.current === "recording") void finishDictation();
-      }
+  const handleShortcutState = useEffectEvent((state: "pressed" | "released", literal = false) => {
+    const current = dictationStateRef.current;
+    if (state === "pressed" && current === "idle" && !capturingShortcut()) {
+      void beginDictation(true, literal);
       return;
     }
-    if (state === "pressed" && dictationStateRef.current === "idle" && !capturingShortcut()) {
-      void beginDictation(true);
-    }
-    if (state === "released" && dictationStateRef.current === "starting") stopOnReadyRef.current = true;
-    if (state === "released" && dictationStateRef.current === "recording") void finishDictation();
+    if (literalRef.current !== literal) return;
+    const stopping = settings.push_to_talk ? state === "released" : state === "pressed";
+    if (stopping && current === "starting") stopOnReadyRef.current = true;
+    if (stopping && current === "recording") void finishDictation();
   });
 
   const handleShortcutCancel = useEffectEvent(() => {
@@ -286,6 +286,12 @@ export default function App() {
     let active = true;
     const unsubscribers: Array<() => void> = [];
     let shortcutDown = false;
+    let literalDown = false;
+    void listen<"pressed" | "released">("shortcut://literal", ({payload}) => {
+      if (!active || (payload === "pressed" && literalDown)) return;
+      literalDown = payload === "pressed";
+      handleShortcutState(payload, true);
+    }).then(fn => { if (active) unsubscribers.push(fn); else fn(); });
     void listen("shortcut://cancel", () => { if (active) handleShortcutCancel(); }).then(fn => { if (active) unsubscribers.push(fn); else fn(); });
     void listen("shortcut://reprocess", () => { if (active) handleShortcutReprocess(); }).then(fn => { if (active) unsubscribers.push(fn); else fn(); });
     void listenShortcutToggle(() => { if (active) handleShortcutToggle(); }).then(fn => { if (active) unsubscribers.push(fn); else fn(); });
@@ -340,7 +346,7 @@ export default function App() {
     }
   }
 
-  async function beginDictation(fromShortcut = false) {
+  async function beginDictation(fromShortcut = false, literal = false) {
     if (!inDesktop) { reportDictationError("Abre la aplicación de escritorio para dictar."); return; }
     if (dictationStateRef.current !== "idle") return;
     if (!settingsReady || !model) { reportDictationError("Vozbit está comprobando la configuración."); return; }
@@ -348,10 +354,11 @@ export default function App() {
     if (devicesReady && !devices.length) { reportDictationError("Conecta un micrófono o revisa los permisos de Windows.", "microphone"); return; }
     stopOnReadyRef.current = false;
     cancelOnReadyRef.current = false;
+    literalRef.current = literal;
     updateDictationState("starting");
     reportDictationError("");
     try {
-      const session = await startDictation(settings.preferred_device_id, fromShortcut, settings.language);
+      const session = await startDictation(settings.preferred_device_id, fromShortcut, settings.language, literal);
       setDictationMaxSeconds(session.max_seconds);
       setDictationStartedAt(Date.now());
       updateDictationState("recording");
@@ -371,6 +378,11 @@ export default function App() {
     setDictationResult(completed);
     setRecovery(!completed.delivery.verified);
     const messages: string[] = [];
+    if (completed.delivery.code === "AUTO_ENTER_SKIPPED") {
+      messages.push("Texto insertado. Pulsa Enter para enviarlo.");
+    } else if (completed.delivery.verified && completed.delivery.reason) {
+      messages.push(completed.delivery.reason);
+    }
     if (settings.auto_save && !settings.private_mode) {
       try {
         await saveHistory(completed);
@@ -380,8 +392,9 @@ export default function App() {
         messages.push(`No se pudo guardar en el historial: ${errorText(reason)}`);
       }
     }
+    if (completed.dictionary_warning) messages.push("Revisa el texto. No se pudo aplicar el diccionario.");
     const clipboardMessage = await copyCompletedTranscription(completed);
-    if (clipboardMessage) messages.push(clipboardMessage);
+    if (clipboardMessage && (!messages.length || clipboardMessage.startsWith("No se pudo"))) messages.push(clipboardMessage);
     setCopyStatus(messages.join(" "));
   }
 
@@ -443,7 +456,7 @@ export default function App() {
 
   const canDictate = settingsReady && modelsReady && Boolean(shortcut?.registered) && devicesReady && devices.length > 0;
   const statusText = dictationState === "recording" ? "Grabando" : dictationState === "transcribing" ? "Procesando el dictado" : dictationState === "starting" ? "Preparando el micrófono" : !settingsReady || !model || !shortcuts || !devicesReady ? "Comprobando Vozbit" : !modelsReady ? "Revisa el motor local" : !devices.length ? "Conecta un micrófono" : !shortcut?.registered ? "Configura el atajo de dictado" : "Listo para dictar";
-  const recoveryTitle = dictationResult?.delivery.verified ? "Texto insertado" : dictationResult?.delivery.sent ? "Comprueba el campo" : "Texto disponible";
+  const recoveryTitle = dictationResult?.delivery.verified ? "Texto insertado" : dictationResult?.delivery.sent ? "Revisa el campo antes de pegar otra vez" : "Texto listo para copiar";
 
   function openSettings(category: SettingsCategory = "general", repair: Repair | null = null) {
     if (!expanded) {
@@ -501,7 +514,7 @@ export default function App() {
           {view === "dictionary" ? <DictionaryPanel onBack={() => setView("home")} learning={settings.learn_corrections} privateMode={settings.private_mode} onLearningSettings={() => openSettings(settings.private_mode ? "data" : "output")} /> : view === "history" ? <><button className="vt-back" onClick={() => { setSettingsCategory("data"); setView("settings"); }}><Icon name="arrow-left" size={14}/>Aplicación y datos</button><header className="vt-screen-header"><h1>Textos guardados</h1></header><HistoryPanel revision={historyRevision}/></> : <>
             {!inDesktop && <div className="notice">Abre la aplicación de escritorio para usar el micrófono y el motor local.</div>}
             <section className={`surface vt-status-card ${dictationState}`}>
-              <h1 className="vt-ready-title vt-status-heading" aria-live="polite"><span aria-hidden="true" className={`vt-status-dot ${dictationState === "idle" && !canDictate ? "warning" : dictationState}`}/>{statusText}</h1>
+              <h1 className="vt-ready-title vt-status-heading" aria-live="polite"><span aria-hidden="true" className={`vt-status-dot ${dictationState === "idle" && !canDictate ? "warning" : dictationState}`}/>{literalRef.current && dictationState === "recording" ? "Dictado literal" : statusText}</h1>
               {canDictate && dictationState === "idle" && <p>{settings.auto_insert ? "Coloca el cursor donde quieres escribir y usa tu atajo." : "Dicta y copia el texto desde esta ventana."}</p>}
               <div className="vt-shortcut"><strong>{settings.push_to_talk ? "Mantén y suelta" : "Pulsa, habla y pulsa"}</strong><kbd>{shortcut?.shortcut ?? "Preparando…"}</kbd></div>
               {dictationState === "recording" && dictationStartedAt !== null && <RecordingMeter startedAt={dictationStartedAt} maxSeconds={dictationMaxSeconds}/>}
@@ -530,7 +543,7 @@ export default function App() {
             <button className="vt-dictionary-link" type="button" onClick={() => setView("dictionary")}><Icon name="book" size={17}/><span>Diccionario</span><Icon name="arrow-right" size={16}/></button>
             {showTutorial && <section className="surface vt-first-guide" aria-labelledby="vt-first-guide-title">
               <h2 id="vt-first-guide-title">Tu primer dictado</h2>
-              <p>Prueba aquí con una frase corta. El resultado aparecerá en esta ventana.</p>
+              <p>Pulsa «Probar dictado», di «Hola signo coma equipo» y termina la prueba. Aquí verás «Hola, equipo».</p>
               <div>
                 <button type="button" className="soft-button" disabled={dictationState !== "idle" && dictationState !== "recording"} onClick={() => dictationState === "recording" ? void finishDictation() : void beginDictation()}>{dictationState === "recording" ? "Terminar prueba" : "Probar dictado"}</button>
                 <button type="button" className="vt-quiet-button" onClick={() => void finishTutorial()}>Cerrar guía</button>

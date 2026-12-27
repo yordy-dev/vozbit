@@ -60,6 +60,13 @@ export interface DictationResult {
   post_release_ms: number;
   prefetched_segments: number;
   streaming_used: boolean;
+  timing?: {
+    capture_ms: number;
+    recognition_ms: number;
+    dictionary_ms: number;
+    delivery_ms: number;
+    fallback: string | null;
+  } | null;
 }
 
 export interface HistoryItem {
@@ -77,13 +84,14 @@ export interface ShortcutStatus {
   error: string | null;
 }
 
-export type ShortcutAction = "transcription" | "cancel" | "reprocess" | "learn_selected";
+export type ShortcutAction = "transcription" | "cancel" | "reprocess" | "learn_selected" | "literal";
 
 export interface ShortcutBindings {
   transcription: ShortcutStatus;
   cancel: ShortcutStatus;
   reprocess: ShortcutStatus;
   learn_selected: ShortcutStatus;
+  literal: ShortcutStatus;
 }
 
 export interface DictionaryEntry {
@@ -138,6 +146,7 @@ export interface AppSettings {
   format_numbers: boolean;
   math_symbols: boolean;
   push_to_talk: boolean;
+  limit_warning: boolean;
   overlay_position: "top_center" | "center" | "bottom_center";
   overlay_opacity: number;
   start_hidden: boolean;

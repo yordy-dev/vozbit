@@ -150,6 +150,8 @@ pub struct ModelStatus {
 
 #[derive(Clone, Serialize)]
 pub struct TranscriptionResult {
+    #[serde(skip)]
+    pub(crate) engine_text: String,
     pub(crate) text: String,
     requested_language: String,
     audio_seconds: f64,
@@ -317,10 +319,11 @@ pub(crate) fn result_from_raw_for_engine(
     if raw_text.trim().is_empty() {
         return Err("No se detectó voz en esta grabación".into());
     }
-    let text_correction =
-        storage::read_setting(app, "text_correction")?.as_deref() != Some("false");
-    let format_numbers = storage::read_setting(app, "format_numbers")?.as_deref() != Some("false");
-    let math_symbols = storage::read_setting(app, "math_symbols")?.as_deref() != Some("false");
+    let settings = storage::settings_snapshot(app)?;
+    let enabled = |key: &str| settings.get(key).is_none_or(|value| value != "false");
+    let text_correction = enabled("text_correction");
+    let format_numbers = enabled("format_numbers");
+    let math_symbols = enabled("math_symbols");
     let text = formatting::format_transcript(
         raw_text,
         language,
@@ -329,6 +332,7 @@ pub(crate) fn result_from_raw_for_engine(
         math_symbols,
     );
     Ok(TranscriptionResult {
+        engine_text: raw_text.trim().to_owned(),
         text,
         requested_language: language.to_string(),
         audio_seconds,

@@ -85,10 +85,10 @@ export function ChoicePicker<Value extends string>({ options, value, currentName
   function keyboard(event: KeyboardEvent<HTMLButtonElement>) {
     if (saving) return;
     if (event.key === "Tab") { setOpen(false); return; }
-    if (event.key === "Escape") { setOpen(false); event.stopPropagation(); return; }
+    if (event.key === "Escape" && open) { setOpen(false); event.stopPropagation(); return; }
     if (["ArrowDown", "ArrowUp", "Home", "End", "Enter", " ", "F4"].includes(event.key)) {
       event.preventDefault();
-      if (!open) { setActive(selected); setOpen(true); return; }
+      if (!open) { setActive(event.key === "Home" ? 0 : event.key === "End" ? options.length - 1 : selected); setOpen(true); return; }
       if (event.key === "Enter" || event.key === " ") { void select(active); return; }
       if (event.key === "Home") setActive(0);
       else if (event.key === "End") setActive(options.length - 1);
@@ -113,10 +113,10 @@ export function ChoicePicker<Value extends string>({ options, value, currentName
       <div className="vt-mic-menu-heading">{heading}{count && <span>{count}</span>}</div>
       <div role="listbox" id={id} aria-label={label}>
         {options.map((option,index) => <div role="option" id={`${id}-option-${index}`} aria-selected={option.id === value} aria-disabled={option.unavailable || undefined} key={option.id} className={`vt-mic-option ${active === index ? "is-active" : ""}`} onPointerMove={() => setActive(index)} onPointerDown={event => event.preventDefault()} onClick={() => void select(index)}>
-          <span className="vt-mic-option-icon"><Icon name={icon} size={17}/></span><span className="vt-mic-option-label"><strong>{option.name}</strong><small>{option.detail}</small></span>{option.id === value && <svg className="vt-mic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>}
+          <span className="vt-mic-option-icon"><Icon name={icon} size={17}/></span><span className="vt-mic-option-label"><strong>{option.name}</strong>{option.detail && <small>{option.detail}</small>}</span>{option.id === value && <svg className="vt-mic-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>}
         </div>)}
       </div>
-      <div className="vt-mic-menu-foot">{emptyMessage ?? "↑ ↓ para elegir · Enter para confirmar"}</div>
+      <div className="vt-mic-menu-foot">{emptyMessage ?? "↑ ↓ Elegir · Enter Confirmar · Esc Cerrar"}</div>
     </div>, document.body)}
   </div>;
 }

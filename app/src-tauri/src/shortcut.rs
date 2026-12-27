@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+pub const DEFAULT_LITERAL_SHORTCUT: &str = "Ctrl+Alt+K";
 pub const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+Space";
 pub const DEFAULT_CANCEL_SHORTCUT: &str = "Ctrl+Alt+Escape";
 pub const DEFAULT_REPROCESS_SHORTCUT: &str = "Ctrl+Alt+Space";
@@ -17,13 +18,15 @@ pub enum ShortcutAction {
     Cancel,
     Reprocess,
     LearnSelected,
+    Literal,
 }
 
-const ACTIONS: [ShortcutAction; 4] = [
+const ACTIONS: [ShortcutAction; 5] = [
     ShortcutAction::Transcription,
     ShortcutAction::Cancel,
     ShortcutAction::Reprocess,
     ShortcutAction::LearnSelected,
+    ShortcutAction::Literal,
 ];
 
 impl ShortcutAction {
@@ -33,6 +36,7 @@ impl ShortcutAction {
             Self::Cancel => "shortcut_cancel",
             Self::Reprocess => "shortcut_reprocess",
             Self::LearnSelected => "shortcut_learn_selected",
+            Self::Literal => "shortcut_literal",
         }
     }
 
@@ -42,6 +46,7 @@ impl ShortcutAction {
             Self::Cancel => DEFAULT_CANCEL_SHORTCUT,
             Self::Reprocess => DEFAULT_REPROCESS_SHORTCUT,
             Self::LearnSelected => DEFAULT_LEARN_SHORTCUT,
+            Self::Literal => DEFAULT_LITERAL_SHORTCUT,
         }
     }
 
@@ -51,6 +56,7 @@ impl ShortcutAction {
             Self::Cancel => "cancelar dictado",
             Self::Reprocess => "reprocesar el último audio",
             Self::LearnSelected => "agregar la palabra seleccionada",
+            Self::Literal => "dictado literal",
         }
     }
 }
@@ -83,6 +89,7 @@ struct ShortcutData {
     cancel: ShortcutBinding,
     reprocess: ShortcutBinding,
     learn_selected: ShortcutBinding,
+    literal: ShortcutBinding,
 }
 
 impl Default for ShortcutData {
@@ -92,6 +99,7 @@ impl Default for ShortcutData {
             cancel: ShortcutBinding::new(DEFAULT_CANCEL_SHORTCUT),
             reprocess: ShortcutBinding::new(DEFAULT_REPROCESS_SHORTCUT),
             learn_selected: ShortcutBinding::new(DEFAULT_LEARN_SHORTCUT),
+            literal: ShortcutBinding::new(DEFAULT_LITERAL_SHORTCUT),
         }
     }
 }
@@ -103,6 +111,7 @@ impl ShortcutData {
             ShortcutAction::Cancel => &self.cancel,
             ShortcutAction::Reprocess => &self.reprocess,
             ShortcutAction::LearnSelected => &self.learn_selected,
+            ShortcutAction::Literal => &self.literal,
         }
     }
 
@@ -112,6 +121,7 @@ impl ShortcutData {
             ShortcutAction::Cancel => &mut self.cancel,
             ShortcutAction::Reprocess => &mut self.reprocess,
             ShortcutAction::LearnSelected => &mut self.learn_selected,
+            ShortcutAction::Literal => &mut self.literal,
         }
     }
 
@@ -121,6 +131,7 @@ impl ShortcutData {
             cancel: self.cancel.status(),
             reprocess: self.reprocess.status(),
             learn_selected: self.learn_selected.status(),
+            literal: self.literal.status(),
         }
     }
 }
@@ -146,6 +157,7 @@ pub struct ShortcutBindings {
     cancel: ShortcutStatus,
     reprocess: ShortcutStatus,
     learn_selected: ShortcutStatus,
+    literal: ShortcutStatus,
 }
 
 fn canonical(value: &str) -> String {
@@ -175,9 +187,9 @@ fn allowed(action: ShortcutAction, value: &str) -> bool {
 
 fn dispatch(app: &AppHandle, action: ShortcutAction, state: ShortcutState) {
     match action {
-        ShortcutAction::Transcription => {
+        ShortcutAction::Transcription | ShortcutAction::Literal => {
             let _ = app.emit(
-                "shortcut://state",
+                if action == ShortcutAction::Literal { "shortcut://literal" } else { "shortcut://state" },
                 if state == ShortcutState::Pressed {
                     "pressed"
                 } else {
@@ -370,6 +382,7 @@ mod tests {
 
     #[test]
     fn defaults_are_unique_and_valid() {
+        assert_eq!(ACTIONS.len(), 5);
         for action in ACTIONS {
             assert!(allowed(action, action.default_shortcut()));
             assert_eq!(

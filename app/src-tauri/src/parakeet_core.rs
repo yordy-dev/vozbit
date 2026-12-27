@@ -34,6 +34,17 @@ impl Planner {
         self.samples.len()
     }
 
+    pub(crate) fn extend_left(&self, window: &Window, offset: f64) -> Window {
+        let start = (offset * self.rate as f64).round() as usize;
+        let end = (window.offset * self.rate as f64).round() as usize + window.samples.len();
+        Window {
+            samples: self.samples[start..end].to_vec(),
+            offset,
+            from: window.from,
+            until: window.until,
+        }
+    }
+
     pub(crate) fn next(&mut self, final_audio: bool) -> Option<Window> {
         let rate = self.rate as usize;
         let remaining = self.samples.len().saturating_sub(self.owned);
@@ -75,12 +86,29 @@ impl Planner {
     fn context(&self,rate:usize)->usize{3*rate}
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Transcript {
     words: Vec<Word>,
 }
 
 impl Transcript {
+    // Only a re-decode of the same audio can resolve an accent at a seam
+    // ("Si" -> "Sí."). Never accept a different number or a missing word.
+    pub(crate) fn covers(&mut self, previous: &Self) -> bool {
+        if self.words.len() < previous.words.len() { return false; }
+        for (new, old) in self.words.iter_mut().zip(&previous.words) {
+            if same_word(old, new) {
+                new.clone_from(old);
+            } else if (old.start - new.start).abs() > 0.16
+                || (old.end - new.end).abs() > 0.24
+                || unaccented(&old.text) != unaccented(&new.text)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     pub(crate) fn append(&mut self, mut words: Vec<Word>, window: &Window) -> Result<(), String> {
         offset_words(&mut words, window.offset)?;
         // Lookahead is useful context, but belongs to the following window.
@@ -169,7 +197,23 @@ fn find_anchor(old: &[Word], new: &[Word], offset: f64) -> Option<Anchor> {
             }
         }
     }
-    anchor
+    // A lone short reply ("sí", "no") cannot provide a multi-word anchor.
+    // Accept only the same isolated token at the same time, never a guessed
+    // match between repeated syllables.
+    anchor.or_else(|| {
+        let last = old.last()?;
+        let first = new.first()?;
+        if last.start < offset || normalize(&last.text).is_empty()
+            || !same_word(last, first)
+            || (last.start - first.start).abs() > 0.15
+            || (last.end - first.end).abs() > 0.2
+            || old.iter().rev().nth(1).is_some_and(|w| w.end >= offset)
+            || new.get(1).is_some_and(|w| w.start < first.end + 0.35)
+        {
+            return None;
+        }
+        Some((old.len()-1, 0, 1, 0.0))
+    })
 }
 
 
@@ -178,6 +222,12 @@ fn normalize(text: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn unaccented(text: &str) -> String {
+    normalize(text).chars().map(|c| match c {
+        'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', _ => c
+    }).collect()
 }
 
 #[cfg(test)]
@@ -296,6 +346,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.text(), "primera palabra segunda");
+    }
+
+    #[test]
+    fn retry_accepts_a_timed_accent_but_never_another_number_or_missing_word() {
+        let old = Transcript { words: vec![word("Si", 0.96), word("13", 2.5)] };
+        let mut corrected = Transcript { words: vec![word("Sí.", 0.96), word("13", 2.5)] };
+        assert!(corrected.covers(&old));
+        assert_eq!(corrected.text(), "Sí. 13");
+        corrected.words[1] = word("3", 2.5);
+        assert!(!corrected.covers(&old));
+        corrected.words.pop();
+        assert!(!corrected.covers(&old));
+        corrected.words = vec![word("Sí", 1.8), word("13", 2.5)];
+        assert!(!corrected.covers(&old));
     }
 
     #[test]

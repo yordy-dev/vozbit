@@ -6,7 +6,8 @@ import { Icon, VoiceTextMark, type IconName } from "./Icons";
 import type { AppSettings, AudioDevice, AudioTestResult, DiagnosticReport, DictationResult, ModelStatus, ShortcutAction, ShortcutBindings } from "./types";
 import "./settings.css";
 import { MicrophonePicker } from "./MicrophonePicker";
-import { isEngineReady } from "./EnginePicker";
+import { ChoicePicker } from "./ChoicePicker";
+import { EnginePicker, isEngineReady } from "./EnginePicker";
 
 type Category = "general" | "model" | "output" | "appearance" | "data" | "help";
 
@@ -37,6 +38,21 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
   return <div className="setting-row"><div><strong>{title}</strong>{hint && <small>{hint}</small>}</div>{children}</div>;
 }
 
+function SettingChoice<T extends string>({ label, value, options, disabled, onChange }: {
+  label: string;
+  value: T;
+  options: [T, string][];
+  disabled: boolean;
+  onChange: (next: T) => Promise<void>;
+}) {
+  return <div className="setting-control">
+    <ChoicePicker label={label} heading={label.toUpperCase()} icon="settings"
+      options={options.map(([id, name]) => ({ id, name, detail: "" }))}
+      value={value} disabled={disabled} onChange={onChange}
+      savingText="Guardando…" errorText="No se pudo guardar"/>
+  </div>;
+}
+
 const categories: { id: Category; label: string; icon: IconName }[] = [
   { id: "general", label: "Dictado", icon: "mic" },
   { id: "output", label: "Texto y diccionario", icon: "book" },
@@ -45,6 +61,7 @@ const categories: { id: Category; label: string; icon: IconName }[] = [
 ];
 
 const shortcutDefaults: Record<ShortcutAction, string> = {
+  literal: "Ctrl+Alt+K",
   transcription: "Ctrl+Shift+Space",
   cancel: "Ctrl+Alt+Escape",
   reprocess: "Ctrl+Alt+Space",
@@ -57,6 +74,7 @@ export function SettingsPanel(p: Props) {
     transcription: p.shortcuts?.transcription.shortcut ?? shortcutDefaults.transcription,
     cancel: p.shortcuts?.cancel.shortcut ?? shortcutDefaults.cancel,
     reprocess: p.shortcuts?.reprocess.shortcut ?? shortcutDefaults.reprocess,
+    literal: p.shortcuts?.literal?.shortcut ?? shortcutDefaults.literal,
     learn_selected: p.shortcuts?.learn_selected.shortcut ?? shortcutDefaults.learn_selected,
   });
   const [message, setMessage] = useState("");
@@ -84,6 +102,7 @@ export function SettingsPanel(p: Props) {
       transcription: p.shortcuts.transcription.shortcut,
       cancel: p.shortcuts.cancel.shortcut,
       reprocess: p.shortcuts.reprocess.shortcut,
+      literal: p.shortcuts.literal?.shortcut ?? shortcutDefaults.literal,
       learn_selected: p.shortcuts.learn_selected.shortcut,
     });
   }, [p.shortcuts]);
@@ -245,11 +264,18 @@ export function SettingsPanel(p: Props) {
         <h2 className="vt-settings-group-label">CONTROL DEL DICTADO</h2><div className="surface settings-card">
           <Row title="Atajo de dictado" hint="Elige Cambiar y pulsa la combinación que quieras usar.">{shortcutEditor("transcription", "Atajo de dictado")}</Row>
           <Row title="Cancelar dictado" hint="Detiene la grabación o el procesamiento sin entregar texto.">{shortcutEditor("cancel", "Atajo para cancelar dictado")}</Row>
-          <Row title="Modo de grabación"><select disabled={busy} aria-label="Modo de grabación" value={p.settings.push_to_talk ? "hold" : "toggle"} onChange={event => patch({ push_to_talk: event.target.value === "hold" })}><option value="toggle">Pulsar para iniciar / detener</option><option value="hold">Mantener y soltar</option></select></Row>
+          <Row title="Modo de grabación"><SettingChoice label="Modo de grabación" disabled={busy}
+            value={p.settings.push_to_talk ? "hold" : "toggle"}
+            options={[["toggle", "Pulsar para iniciar y detener"], ["hold", "Mantener y soltar"]]}
+            onChange={mode => p.onPatch({ push_to_talk: mode === "hold" })}/></Row>
+          <Row title="Dictado literal" hint="Usa este atajo para conservar el texto del motor en un solo dictado, sin aplicar formato ni diccionario.">{shortcutEditor("literal", "Atajo de dictado literal")}</Row>
+          <Row title="Aviso de límite de grabación" hint="Suena una vez cuando quedan 10 segundos de los 2 minutos disponibles.">{toggle("limit_warning", "Aviso de límite de grabación")}</Row>
         </div>
         <h2 className="vt-settings-group-label">MICRÓFONO E IDIOMA</h2><div className="surface settings-card">
           <Row title="Micrófono" hint="Automático sigue el dispositivo predeterminado de Windows."><div className="setting-control"><MicrophonePicker label="Micrófono en Ajustes" devices={p.devices} value={p.settings.preferred_device_id} disabled={busy} onChange={value => p.onPatch({preferred_device_id:value})}/><button type="button" disabled={busy} aria-label="Actualizar micrófonos" onClick={() => void action(p.onRefreshDevices, "Micrófonos actualizados")}><Icon name="rotate-ccw" size={15}/></button></div></Row>
-          <Row title="Idioma"><select disabled={busy} aria-label="Idioma" value={p.settings.language} onChange={event => patch({ language: event.target.value as AppSettings["language"] })}><option value="es">Español</option><option value="en">Inglés</option><option value="auto">Automático</option></select></Row>
+          <Row title="Idioma"><SettingChoice<AppSettings["language"]> label="Idioma" value={p.settings.language} disabled={busy}
+            options={[["es", "Español"], ["en", "Inglés"], ["auto", "Automático"]]}
+            onChange={language => p.onPatch({ language })}/></Row>
           <Row title="Comprobar micrófono" hint="Habla durante la prueba. Si Windows bloquea la entrada, revisa Privacidad y seguridad → Micrófono."><button data-repair="microphone" className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => { const result = await p.onTestMicrophone(); return result.peak >= 0.01 ? `Señal detectada en ${result.device_name}.` : `Entrada silenciosa en ${result.device_name}. Revisa el volumen de entrada.`; })}>Probar entrada</button></Row>
         </div>
       </section>
@@ -257,8 +283,8 @@ export function SettingsPanel(p: Props) {
       <section className="vt-settings-page" hidden={category !== "general"}>
         <details className="vt-advanced"><summary>Más opciones de dictado</summary>
         <h2 className="vt-settings-group-label">MOTOR DE TRANSCRIPCIÓN</h2><div className="surface settings-card">
-          <Row title="Motor de voz" hint="Solo puedes cambiar a un motor cuyos archivos estén listos."><select disabled={busy || !p.model} aria-label="Motor de transcripción" value={p.settings.transcription_engine} onChange={event => patch({ transcription_engine: event.target.value as AppSettings["transcription_engine"] })}><option value="parakeet_ultra" disabled={!parakeetReady && p.settings.transcription_engine !== "parakeet_ultra"}>Parakeet Ultra{!parakeetReady ? " · revisar archivos" : ""}</option><option value="whisper" disabled={!whisperReady && p.settings.transcription_engine !== "whisper"}>Whisper base{!whisperReady ? " · revisar archivos" : ""}</option></select></Row>
-          <Row title="Parakeet Ultra" hint="Carga el modelo durante la grabación; procesa el audio completo al soltar."><span className={`status-badge ${parakeetReady ? "ready" : "problem"}`}>{parakeetReady ? "Disponible" : "Revisar archivos"}</span></Row>
+          <Row title="Motor de voz" hint="Solo puedes cambiar a un motor cuyos archivos estén listos."><div className="setting-control"><EnginePicker label="Motor de transcripción" model={p.model} value={p.settings.transcription_engine} disabled={busy} onChange={transcription_engine => p.onPatch({ transcription_engine })}/></div></Row>
+          <Row title="Parakeet Ultra" hint="Adelanta la transcripción mientras hablas. Si un fragmento queda dudoso, vuelve a procesar el audio completo."><span className={`status-badge ${parakeetReady ? "ready" : "problem"}`}>{parakeetReady ? "Disponible" : "Revisar archivos"}</span></Row>
           <Row title="Whisper base" hint="Alternativa local que procesa fragmentos mientras hablas."><span className={`status-badge ${whisperReady ? "ready" : "problem"}`}>{whisperReady ? "Disponible" : "Revisar archivos"}</span></Row>
           <Row title="Comprobar modelos" hint="Verifica los archivos del motor elegido y su detector de voz."><button data-repair="engine" className="soft-button" type="button" disabled={busy} onClick={() => void action(p.onRefreshModel, "Motor disponible")}>Comprobar</button></Row>
         </div>
@@ -268,13 +294,16 @@ export function SettingsPanel(p: Props) {
       <section className="vt-settings-page" hidden={category !== "output"}>
         <h1 tabIndex={-1}>Texto y diccionario</h1>
         <div className="surface settings-card">
-          <Row title="Entrega del texto" hint="Si eliges otro campo editable, Vozbit puede usarlo como destino."><select disabled={busy} aria-label="Entrega del texto" value={p.settings.auto_insert ? "direct" : "manual"} onChange={event => patch({ auto_insert: event.target.value === "direct" })}><option value="direct">Escribir en el campo elegido</option><option value="manual">Revisar en Inicio y copiar</option></select></Row>
+          <Row title="Entrega del texto" hint="Si eliges otro campo editable, Vozbit puede usarlo como destino."><SettingChoice label="Entrega del texto" disabled={busy}
+            value={p.settings.auto_insert ? "direct" : "manual"}
+            options={[["direct", "Escribir en el campo elegido"], ["manual", "Revisar en Inicio y copiar"]]}
+            onChange={mode => p.onPatch({ auto_insert: mode === "direct" })}/></Row>
           <Row title="Transcripción a portapapeles" hint="Copia cada dictado al terminar.">{toggle("transcription_to_clipboard", "Transcripción a portapapeles")}</Row>
-          <Row title="Enviar con Enter" hint={p.settings.auto_insert ? "Pulsa Enter después de pegar. Puede enviar un chat o crear una línea en un documento." : "Disponible cuando Vozbit escribe en el campo elegido."}>{toggle("send_enter_after_paste", "Enviar con Enter", !p.settings.auto_insert)}</Row>
-          <Row title="Aprender de mis correcciones" hint={p.settings.private_mode ? "Pausado mientras el modo privado esté activo." : "Detecta cambios en el último campo durante 2 minutos o hasta iniciar otro dictado."}>{toggle("learn_corrections", "Aprender de mis correcciones", p.settings.private_mode)}</Row>
+          <Row title="Enviar con Enter" hint={p.settings.auto_insert ? "Solo tras confirmar el pegado y el foco. Puede enviar un mensaje o crear una línea." : "Disponible cuando Vozbit escribe en el campo elegido."}>{toggle("send_enter_after_paste", "Enviar con Enter", !p.settings.auto_insert)}</Row>
+          <Row title="Aprender de mis correcciones" hint={p.settings.private_mode ? "Pausado mientras el modo privado esté activo." : "Corrige en el mismo campo antes de 2 minutos y del próximo dictado. Una variante similar repetida en la misma frase se aprende solo para esa frase."}>{toggle("learn_corrections", "Aprender de mis correcciones", p.settings.private_mode)}</Row>
         </div>
         <details className="vt-advanced"><summary>Más opciones de texto</summary>
-        <h2 className="vt-settings-group-label">ENTREGA</h2><div className="surface settings-card">
+        <h2 className="vt-settings-group-label">FORMATO DEL TEXTO</h2><div className="surface settings-card">
           <Row title="Puntuación y mayúsculas" hint="Corrige órdenes explícitas, espacios y mayúsculas; no reescribe frases.">{toggle("text_correction", "Puntuación y mayúsculas")}</Row>
           <Row title="Números en cifras">{toggle("format_numbers", "Números en cifras")}</Row>
           <Row title="Operadores matemáticos">{toggle("math_symbols", "Operadores matemáticos")}</Row>
@@ -313,28 +342,36 @@ export function SettingsPanel(p: Props) {
         <h1 tabIndex={-1}>Aplicación y datos</h1>
         <h2 className="vt-settings-group-label">APLICACIÓN</h2><div className="surface settings-card">
           <Row title="Iniciar con Windows">{toggle("launch_at_startup", "Iniciar con Windows")}</Row>
-          <Row title="Modo privado" hint="Pausa el historial, el aprendizaje y la conservación del último audio.">{toggle("private_mode", "Modo privado")}</Row>
+          <Row title="Iniciar oculto" hint="Vozbit permanece accesible desde la bandeja.">{toggle("start_hidden", "Iniciar oculto")}</Row>
+          <Row title="Modo privado" hint="Pausa el historial, el aprendizaje y el guardado de audio. Los textos anteriores se conservan.">{toggle("private_mode", "Modo privado")}</Row>
         </div>
-        <div className="surface settings-card"><Row title="Conservar textos" hint="Se guardan solo en este equipo.">{toggle("auto_save", "Conservar textos")}</Row><Row title="Textos guardados"><button data-settings-return="history" className="soft-button" type="button" onClick={p.onHistory}>Abrir</button></Row></div>
+        <div className="surface settings-card"><Row title="Conservar textos" hint={p.settings.private_mode ? "En pausa por modo privado." : "Se guardan solo en este equipo."}>{toggle("auto_save", "Conservar textos", p.settings.private_mode)}</Row><Row title="Textos guardados"><button data-settings-return="history" className="soft-button" type="button" onClick={p.onHistory}>Abrir</button></Row></div>
         <details className="vt-advanced"><summary>Más opciones de aplicación</summary>
         <h2 className="vt-settings-group-label">HISTORIAL</h2><div className="surface settings-card">
-          <Row title="Iniciar oculto" hint="Vozbit permanece accesible desde la bandeja.">{toggle("start_hidden", "Iniciar oculto")}</Row>
-          <Row title="Entradas recientes" hint="Los favoritos se conservan aparte."><select disabled={busy} aria-label="Límite de historial" value={p.settings.history_limit} onChange={event => patch({ history_limit: Number(event.target.value) })}>{[20, 50, 100, 250, 500].map(value => <option key={value} value={value}>{value}</option>)}</select></Row>
+          <Row title="Entradas recientes" hint="Los favoritos se conservan aparte."><SettingChoice label="Límite de historial" value={String(p.settings.history_limit)} disabled={busy || p.settings.private_mode}
+            options={Array.from(new Set([20, 50, 100, 250, 500, p.settings.history_limit])).sort((a,b) => a-b).map(n => [String(n), String(n)])}
+            onChange={n => p.onPatch({ history_limit: Number(n) })}/></Row>
           <Row title="Reprocesar último audio" hint={p.settings.private_mode ? "No disponible en modo privado." : "Disponible solo durante esta sesión. No vuelve a insertar en otra app."}><button className="soft-button" type="button" disabled={!hasAudio || busy || p.settings.private_mode} onClick={() => void action(p.onReprocess, "Reprocesado")}>Reprocesar</button></Row>
           <Row title="Atajo para reprocesar" hint="Reprocesa el último audio disponible cuando Vozbit está inactivo.">{shortcutEditor("reprocess", "Atajo para reprocesar último audio")}</Row>
         </div>
         <h2 className="vt-settings-group-label">RESPALDO</h2><div className="surface settings-card">
-          <Row title="Crear respaldo local" hint="Guarda configuración, historial y diccionario en la carpeta local de Vozbit. El archivo puede contener texto sensible."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => { const backup = await createDataBackup(); return `Respaldo creado: ${backup.history_entries} textos y ${backup.dictionary_entries} reglas · ${backup.path}`; })}>Crear respaldo</button></Row>
+          <Row title="Crear respaldo local" hint="Guarda ajustes, historial, diccionario y correcciones en la carpeta local de Vozbit. El archivo puede contener texto sensible."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => { const backup = await createDataBackup(); return `Respaldo creado: ${backup.history_entries} textos y ${backup.dictionary_entries} reglas · ${backup.path}`; })}>Crear respaldo</button></Row>
         </div>
         <div className={`settings-extra ${diagnosticsOpen ? "is-open" : ""}`}><button className="settings-extra-trigger" type="button" aria-expanded={diagnosticsOpen} onClick={() => setDiagnosticsOpen((open) => !open)}>Diagnóstico local <span>Avanzado</span><Icon name="chevron-down" size={16}/></button>{diagnosticsOpen && <div className="surface settings-card" aria-label="Diagnóstico local sin contenido del dictado">
-          <Row title="Atajos globales"><span className="diagnostic-value">{p.shortcuts ? `${Object.values(p.shortcuts).filter(item => item.registered).length} de 4 activos` : "Comprobando"}</span></Row>
+          <Row title="Atajos globales"><span className="diagnostic-value">{p.shortcuts ? `${Object.values(p.shortcuts).filter(item => item.registered).length} de ${Object.keys(p.shortcuts).length} activos` : "Comprobando"}</span></Row>
           <Row title="Modelo y voz"><span className="diagnostic-value">{(p.settings.transcription_engine === "parakeet_ultra" ? parakeetReady : whisperReady) ? "Modelo y detector listos" : "Revisar modelo o detector"}</span></Row>
-          <Row title="Último dictado" hint="Solo métricas de esta sesión; aquí no se muestra audio ni texto."><span className="diagnostic-value">{p.lastResult ? `${p.lastResult.captured_seconds.toFixed(1)} s de audio · ${(p.lastResult.post_release_ms / 1000).toFixed(1)} s desde soltar · ${(p.lastResult.transcript.inference_ms / 1000).toFixed(1)} s de motor · ${p.lastResult.prefetched_segments} fragmentos anticipados · ${p.lastResult.dropped_chunks} fragmentos perdidos` : "Sin dictados en esta sesión"}</span></Row>
+          <Row title="Último dictado" hint="Solo se muestran tiempos y cifras de esta sesión."><span className="diagnostic-value">{p.lastResult ? `${p.lastResult.captured_seconds.toFixed(1)} s de audio · ${(p.lastResult.post_release_ms / 1000).toFixed(1)} s desde soltar · ${(p.lastResult.transcript.inference_ms / 1000).toFixed(1)} s acumulados de motor · ${p.lastResult.prefetched_segments} fragmentos anticipados · ${p.lastResult.dropped_chunks} fragmentos perdidos` : "Sin dictados en esta sesión"}</span></Row>
+          {p.lastResult?.timing && <Row title="Tiempo desde que sueltas el atajo" hint="El reconocimiento incluye el formato. La entrega incluye la verificación del destino.">
+            <span className="diagnostic-value">
+              Cierre {p.lastResult.timing.capture_ms} ms · Reconocimiento {p.lastResult.timing.recognition_ms} ms · Diccionario {p.lastResult.timing.dictionary_ms} ms · Entrega {p.lastResult.timing.delivery_ms} ms
+              {p.lastResult.timing.fallback && ` · Se procesó todo el audio por ${p.lastResult.timing.fallback}`}
+            </span>
+          </Row>}
           <Row title="Almacenamiento y temporales" hint="No incluye audio ni texto dictado."><button className="soft-button" type="button" disabled={busy} onClick={() => void diagnose()}>Ejecutar diagnóstico</button></Row>
           <Row title="Informe para soporte" hint="Guarda versión, recursos y códigos técnicos. Nunca incluye el audio ni el texto dictado."><button className="soft-button" type="button" disabled={busy} onClick={() => void action(async () => `Informe guardado: ${await exportDiagnostics()}`)}>Guardar informe</button></Row>
           {diagnostics && <div className="diagnostic-report" role="status"><p>Vozbit {diagnostics.app_version} · {diagnostics.os_version} · {diagnostics.architecture} · {diagnostics.logical_processors} procesadores lógicos</p><p>{Math.round(diagnostics.available_memory_bytes / 1024 / 1024)} MiB de memoria disponibles · CPU: {diagnostics.cpu_features.join(", ") || "características estándar"}</p>{diagnostics.checks.map(item => <p key={item.id} className={item.status === "ok" ? "ready" : item.status === "warning" ? "warning" : "problem"}><strong>{item.status === "ok" ? "Correcto" : item.status === "warning" ? "Aviso" : "Revisar"}</strong> · {item.detail}</p>)}{diagnostics.stale_files_removed > 0 && <p>Se limpiaron {diagnostics.stale_files_removed} archivos temporales antiguos.</p>}</div>}
         </div>}</div>
-        <p className="vt-privacy-note">{p.settings.private_mode ? "Modo privado activo: no se guarda historial, aprendizaje ni audio para reprocesar." : "Todo permanece en este equipo. El último audio se conserva en memoria para reprocesarlo y desaparece al salir."}</p>
+        <p className="vt-privacy-note">{p.settings.private_mode ? "Modo privado activo. Si activas la copia al portapapeles, Windows y otras aplicaciones podrán acceder al texto." : "Todo permanece en este equipo. El último audio se conserva en memoria para reprocesarlo y desaparece al salir."}</p>
         </details>
       </section>
 

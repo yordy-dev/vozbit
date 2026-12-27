@@ -63,6 +63,49 @@ fn send(message:&str,icon:&Path)->Result<(),String>{
     let notifier=ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID)).map_err(|e|e.to_string())?;
     notifier.Show(&toast).map_err(|e|e.to_string())
 }
+fn undo_xml(message: &str, icon: &Path, multiple: bool) -> Result<String, String> {
+    let label = if multiple { "Deshacer la última" } else { "Deshacer" };
+    Ok(toast_xml(message, icon)?.replace("</toast>", &format!(
+        r#"<actions><action content="{label}" arguments="undo" activationType="foreground"/></actions></toast>"#
+    )))
+}
+
+fn send_learning(app: &AppHandle, message: &str, id: i64, multiple: bool) -> Result<(), String> {
+    use windows::{core::{Interface, IInspectable}, Foundation::TypedEventHandler, UI::Notifications::ToastActivatedEventArgs};
+    use std::{collections::VecDeque, sync::Mutex};
+    static ACTIVE: Mutex<VecDeque<ToastNotification>> = Mutex::new(VecDeque::new());
+    let icon = initialize(app)?;
+    let _runtime = Runtime::initialize()?;
+    let document = XmlDocument::new().map_err(|e|e.to_string())?;
+    let xml = undo_xml(message, &icon, multiple)?;
+    document.LoadXml(&HSTRING::from(xml)).map_err(|e|e.to_string())?;
+    let toast = ToastNotification::CreateToastNotification(&document).map_err(|e|e.to_string())?;
+    let handle = app.clone();
+    let activate = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, args| {
+        let undo = args.as_ref()
+            .and_then(|args| args.cast::<ToastActivatedEventArgs>().ok())
+            .and_then(|args| args.Arguments().ok())
+            .is_some_and(|arg| arg.to_string() == "undo");
+        if undo {
+            let result = crate::storage::learning_memory::learning_undo(handle.clone(), id);
+            show(&handle, result.as_ref().err().map(String::as_str).unwrap_or("Aprendizaje deshecho."));
+        }
+        Ok(())
+    });
+    toast.Activated(&activate).map_err(|e|e.to_string())?;
+    ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
+        .and_then(|notifier| notifier.Show(&toast)).map_err(|e|e.to_string())?;
+    if let Ok(mut active) = ACTIVE.lock() {
+        active.push_back(toast);
+        if active.len() > 30 { active.pop_front(); }
+    }
+    Ok(())
+}
+
+pub(crate) fn learned(app: &AppHandle, message: &str, id: i64, multiple: bool) {
+    if send_learning(app, message, id, multiple).is_err() { show(app, message); }
+}
+
 pub fn show(app:&AppHandle,message:&str){
     if let Err(error)=initialize(app).and_then(|icon|send(message,&icon)){eprintln!("No se pudo mostrar la notificación de Vozbit: {error}");}
 }
@@ -86,6 +129,13 @@ fn history_contains_in_mta(fragment:&str)->bool{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn learning_action_does_not_embed_user_text_in_arguments() {
+        let xml = undo_xml("a < b", Path::new(r"C:\app\icon.png"), false).unwrap();
+        assert!(xml.contains("a &lt; b"));
+        assert!(xml.contains(r#"content="Deshacer" arguments="undo""#));
+        assert!(!toast_xml("Normal", Path::new(r"C:\app\icon.png")).unwrap().contains("<action"));
+    }
     #[test]fn app_identity_matches_the_installer(){let config:serde_json::Value=serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();assert_eq!(config["identifier"],APP_ID);}
     #[test]fn message_and_icon_are_safe_xml(){let icon=Path::new("C:\\Vozbit prueba\\icono.png");let xml=toast_xml("Error <A> & \"B\"\0 🌻",icon).unwrap();assert!(xml.contains("appLogoOverride"));assert!(xml.contains("Error &lt;A&gt; &amp; &quot;B&quot; 🌻"));assert!(!xml.contains('\0'));assert!(xml.contains("Vozbit%20prueba"));}
     #[test]

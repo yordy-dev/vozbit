@@ -47,25 +47,9 @@ pub fn selected_word(app: &AppHandle) {
 }
 fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool,anchor:Option<ObservationAnchor>) {
     stop();
-    if storage::read_setting(app, "private_mode")
-        .ok()
-        .flatten()
-        .as_deref()
-        == Some("true")
-    {
-        return;
-    }
-    if !selection
-        && (storage::read_setting(app, "learn_corrections")
-            .ok()
-            .flatten()
-            .as_deref()
-            != Some("true")
-            || storage::read_setting(app, "learning_consent_v048")
-                .ok()
-                .flatten()
-                .as_deref()
-                != Some("true"))
+    let Ok(settings) = storage::settings_snapshot(app) else { return; };
+    if settings.get("private_mode").is_some_and(|value| value == "true")
+        || (!selection && !storage::learning_enabled(&settings))
     {
         return;
     }
@@ -149,6 +133,7 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool,anchor:Option<O
         });
         let started = Instant::now();
         let mut observed = 0_usize;
+        let mut contexts = std::collections::HashSet::new();
         let mut saw_status=false;
         loop {
             if GENERATION.load(Ordering::Relaxed)!=generation{let _=child.kill();let _=child.wait();let _=reader.join();return;}
@@ -156,7 +141,7 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool,anchor:Option<O
                 if GENERATION.load(Ordering::Relaxed)!=generation{break;}
                 saw_status|=serde_json::from_str::<ObserverStatus>(&line).is_ok();
                 if observed < 20 {
-                    observed += apply_observation(&app, &line, selection);
+                    observed += apply_observation(&app, &line, selection, &mut contexts);
                 }
             }
             if GENERATION.load(Ordering::Relaxed) != generation
@@ -184,7 +169,7 @@ fn launch(app: &AppHandle, pid: u32, text: &str, selection: bool,anchor:Option<O
             if GENERATION.load(Ordering::Relaxed)!=generation{return;}
             saw_status|=serde_json::from_str::<ObserverStatus>(&line).is_ok();
             if observed < 20 {
-                observed += apply_observation(&app, &line, selection);
+                observed += apply_observation(&app, &line, selection, &mut contexts);
             }
         }
         if selection && observed == 0 {
@@ -213,7 +198,7 @@ struct ObservationBatch {
     candidates: Vec<Candidate>,
 }
 
-fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
+fn apply_observation(app: &AppHandle, line: &str, selection: bool, contexts: &mut std::collections::HashSet<String>) -> usize {
     if let Ok(status)=serde_json::from_str::<ObserverStatus>(line){
         if status.kind=="status" {
             observer_status(app,&status.code);
@@ -245,26 +230,45 @@ fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
         return 0;
     };
     let mut learned = Vec::new();
+    let mut last_id = None;
     let mut reviewed = 0;
     for candidate in batch.candidates.iter().take(20) {
         if locally_learnable(candidate) {
             match storage::save_auto_learned_word(app, &candidate.term, &candidate.replacement){
-                Ok(())=>learned.push(candidate.replacement.clone()),
-                Err(_)=>crate::notice::show(app,"Se detectó una corrección, pero no se pudo guardar. Revisa si la palabra está desactivada en Diccionario."),
+                Ok(id) => {
+                    last_id = Some(id);
+                    learned.push(format!("{} → {}", candidate.term, candidate.replacement));
+                }
+                Err(reason)=>crate::notice::show(app, &format!("No se guardó la corrección. {reason}")),
             }
         } else {
-            let _ =
-                storage::queue_learning_suggestion(app, &candidate.term, &candidate.replacement);
+            let (term, replacement) = candidate.context_term.as_deref()
+                .zip(candidate.context_replacement.as_deref())
+                .unwrap_or((&candidate.term, &candidate.replacement));
+            // Repeated snapshots of one edit are not independent evidence.
+            if !contexts.insert(term.to_lowercase()) { continue; }
+            match storage::queue_learning_suggestion(app, term, replacement) {
+                Ok(Some(id)) => {
+                    last_id = Some(id);
+                    if candidate.context_term.is_some() {
+                        learned.push(format!("{} → {} en esta frase", candidate.term, candidate.replacement));
+                    } else {
+                        learned.push("Puntuación en esta frase".into());
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => crate::notice::show(app, "No se pudo guardar la corrección en este equipo."),
+            }
         }
         reviewed += 1;
     }
     if reviewed > 0 {
         let _ = app.emit("learning://updated", ());
     }
-    if !learned.is_empty() {
+    if let Some(id) = last_id {
         let message = if learned.len() == 1 {
             format!(
-                "Palabra aprendida: «{}». Puedes quitarla en Diccionario.",
+                "Corrección aprendida: {}. Puedes deshacerla en Diccionario.",
                 learned[0]
             )
         } else {
@@ -275,11 +279,11 @@ fn apply_observation(app: &AppHandle, line: &str, selection: bool) -> usize {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "Palabras aprendidas: {preview}{}. Revísalas en Diccionario.",
+                "Correcciones aprendidas: {preview}{}. Revísalas en Diccionario.",
                 if learned.len() > 3 { "…" } else { "" }
             )
         };
-        crate::notice::show(app, &message);
+        crate::notice::learned(app, &message, id, learned.len() > 1);
     }
     reviewed
 }
@@ -301,20 +305,7 @@ fn observer_failure(code:&str)->Option<&'static str>{
 }
 
 fn locally_learnable(candidate: &Candidate) -> bool {
-    let valid = |value: &str| {
-        (2..=64).contains(&value.chars().count())
-            && !value.chars().any(char::is_whitespace)
-            && value.chars().all(|character| {
-                character.is_alphanumeric()
-                    || matches!(character, '-' | '_' | '.' | '+' | '#' | '\'' | '’')
-            })
-            && value.chars().any(char::is_alphabetic)
-            && !value.contains("..")
-    };
-    let _ = (&candidate.context_term, &candidate.context_replacement);
-    valid(candidate.term.trim())
-        && valid(candidate.replacement.trim())
-        && candidate.term.trim() != candidate.replacement.trim()
+    storage::clear_single_word_correction(&candidate.term, &candidate.replacement)
 }
 
 #[cfg(test)]
@@ -338,6 +329,17 @@ mod tests {
 
     #[test]
     fn only_safe_single_words_are_learned_locally() {
+        for (from, to) in [
+            ("sí", "no"), ("lunes", "martes"), ("tres", "dos"), ("lunes", "LUNES2"),
+            ("domingo", "DOM"), ("profesor", "profesora"), ("casa", "cama"),
+            ("jueves", "viernes"), ("marzo", "mayo"), ("Julio", "JUL"),
+            ("informe", "OTRO"), ("prueba", "pruebas"), ("código", "código2"),
+        ] {
+            assert!(!locally_learnable(&candidate(from, to)), "{from} => {to}");
+        }
+        assert!(locally_learnable(&candidate("girosol", "girasol")));
+        assert!(locally_learnable(&candidate("correccion", "corrección")));
+        assert!(locally_learnable(&candidate("Lazerabcdefgh", "Laserabcdefgh")));
         assert!(locally_learnable(&candidate("Rook", "RUC")));
         assert!(locally_learnable(&candidate("postgre", "PostgreSQL")));
         assert!(locally_learnable(&candidate("postgresql", "PostgreSQL")));

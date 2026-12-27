@@ -15,7 +15,8 @@ const engines: { id: Engine; name: string }[] = [
   { id: "whisper", name: "Whisper base" },
 ];
 
-export function EnginePicker({ model, value, disabled, onChange }: {
+export function EnginePicker({ model, value, disabled, onChange, label = "Motor de voz desde Inicio" }: {
+  label?: string;
   model: ModelStatus | null;
   value: Engine;
   disabled: boolean;
@@ -26,6 +27,6 @@ export function EnginePicker({ model, value, disabled, onChange }: {
     return { ...engine, unavailable: !ready, detail: ready ? "Disponible en este equipo" : "Revisar archivos del motor" };
   });
   return <ChoicePicker options={options} value={value} disabled={disabled || !model} onChange={onChange}
-    currentName={model ? undefined : "Comprobando motores…"} icon="chip" label="Motor de voz desde Inicio" heading="MOTOR DE VOZ"
+    currentName={model ? undefined : "Comprobando motores…"} icon="chip" label={label} heading="MOTOR DE VOZ"
     savingText="Cambiando motor…" errorText="No se pudo cambiar el motor"/>;
 }

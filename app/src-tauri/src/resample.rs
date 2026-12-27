@@ -16,34 +16,33 @@ pub fn to_16khz(input: &[f32], input_rate: u32) -> Result<Vec<f32>, String> {
 
     let output_len =
         ((input.len() as f64 * OUTPUT_RATE as f64 / input_rate as f64).round() as usize).max(1);
-    let ratio = input_rate as f64 / OUTPUT_RATE as f64;
     let cutoff = (OUTPUT_RATE as f64 / input_rate as f64).min(1.0) * 0.92;
-    let radius = 24_i64;
+    // The fractional position repeats every 16000/gcd(rate,16000) samples.
+    // At 48 kHz one 48-tap kernel serves the entire recording, at 44.1 kHz
+    // there are 160. Preserve the window, cutoff and boundary normalization.
+    let (mut a, mut b) = (input_rate, OUTPUT_RATE);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let period = (OUTPUT_RATE / a) as usize;
+    let filters: Vec<_> = (0..period.min(output_len))
+        .map(|phase| {
+            let fraction =
+                (phase as u64 * input_rate as u64 % OUTPUT_RATE as u64) as f64 / OUTPUT_RATE as f64;
+            kernel(fraction, cutoff)
+        })
+        .collect();
     let mut output = Vec::with_capacity(output_len);
-
     for out_index in 0..output_len {
-        let center = out_index as f64 * ratio;
-        let base = center.floor() as i64;
-        let mut sum = 0.0_f64;
-        let mut weight_sum = 0.0_f64;
-        for index in (base - radius + 1)..=(base + radius) {
-            if index < 0 || index >= input.len() as i64 {
-                continue;
-            }
-            let distance = center - index as f64;
-            let x = distance / radius as f64;
-            if x.abs() >= 1.0 {
-                continue;
-            }
-            let window = 0.42 + 0.5 * (PI * x).cos() + 0.08 * (2.0 * PI * x).cos();
-            let phase = PI * distance * cutoff;
-            let sinc = if phase.abs() < 1e-10 {
-                1.0
-            } else {
-                phase.sin() / phase
-            };
-            let weight = cutoff * sinc * window;
-            sum += input[index as usize] as f64 * weight;
+        let base = (out_index as u64 * input_rate as u64 / OUTPUT_RATE as u64) as usize;
+        let weights = &filters[out_index % period];
+        let start = base.saturating_sub(RADIUS - 1);
+        let skip = (RADIUS - 1).saturating_sub(base);
+        let end = input.len().min(base + RADIUS + 1);
+        let mut sum = 0.0;
+        let mut weight_sum = 0.0;
+        for (&sample, &weight) in input[start..end].iter().zip(&weights[skip..]) {
+            sum += f64::from(sample) * weight;
             weight_sum += weight;
         }
         output.push(if weight_sum.abs() > 1e-12 {
@@ -53,6 +52,26 @@ pub fn to_16khz(input: &[f32], input_rate: u32) -> Result<Vec<f32>, String> {
         });
     }
     Ok(output)
+}
+
+const RADIUS: usize = 24;
+
+fn kernel(fraction: f64, cutoff: f64) -> [f64; RADIUS * 2] {
+    std::array::from_fn(|tap| {
+        let distance = fraction - (tap as f64 - (RADIUS - 1) as f64);
+        let x = distance / RADIUS as f64;
+        if x.abs() >= 1.0 {
+            return 0.0;
+        }
+        let window = 0.42 + 0.5 * (PI * x).cos() + 0.08 * (2.0 * PI * x).cos();
+        let phase = PI * distance * cutoff;
+        let sinc = if phase.abs() < 1e-10 {
+            1.0
+        } else {
+            phase.sin() / phase
+        };
+        cutoff * sinc * window
+    })
 }
 
 #[cfg(test)]

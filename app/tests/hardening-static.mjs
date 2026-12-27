@@ -32,7 +32,7 @@ assert(files["src-tauri/src/dictation.rs"].includes("crate::learning::observe(&w
 assert(files["src-tauri/src/learning.rs"].includes("OBSERVE_SHA256") && files["src-tauri/src/learning.rs"].includes("DIFF_SHA256"), "Los scripts de aprendizaje no verifican integridad");
 assert(files["src-tauri/src/storage.rs"].includes("private_mode"), "Falta modo privado en almacenamiento");
 assert(files["src-tauri/src/storage.rs"].includes("PRAGMA quick_check(1)"), "Falta comprobación de la base local");
-assert(files["src-tauri/src/storage.rs"].includes("vozbit-backup-v1"), "Falta respaldo local versionado");
+assert(files["src-tauri/src/storage.rs"].includes("vozbit-backup-v2") && files["src-tauri/src/storage.rs"].includes("learned_aliases: read_learned_aliases"), "Faltan las sustituciones aprendidas en el respaldo v2");
 assert(files["src-tauri/src/diagnostics.rs"].includes("stale_files_removed"), "Falta limpieza observable de temporales");
 assert(files["src-tauri/src/diagnostics.rs"].includes("ensure_transcription_capacity"), "Falta comprobación de espacio antes de transcribir");
 assert(files["src-tauri/src/diagnostics.rs"].includes("available_memory_bytes") && files["src-tauri/src/diagnostics.rs"].includes("os_version"), "El diagnóstico no informa sistema y memoria");

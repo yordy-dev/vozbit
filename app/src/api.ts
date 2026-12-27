@@ -27,8 +27,8 @@ export async function transcribeDiagnostic(path: string, language: "auto" | "es"
   return invoke<TranscriptionResult>("transcription_transcribe_diagnostic", { path, language });
 }
 
-export async function startDictation(deviceId: string, deliveryRequested: boolean, language: "auto" | "es" | "en"): Promise<{ max_seconds: number }> {
-  return invoke<{ max_seconds: number }>("dictation_start", { deviceId: deviceId === "default" ? null : deviceId, deliveryRequested, language });
+export async function startDictation(deviceId: string, deliveryRequested: boolean, language: "auto" | "es" | "en", literal = false): Promise<{ max_seconds: number }> {
+  return invoke<{ max_seconds: number }>("dictation_start", { deviceId: deviceId === "default" ? null : deviceId, deliveryRequested, language, literal });
 }
 
 export async function stopDictation(language: "auto" | "es" | "en"): Promise<DictationResult> {
