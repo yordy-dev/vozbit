@@ -5,4 +5,4 @@
 - [Sumas SHA-256 y notas de versiones anteriores](releases/)
 - [Arquitectura y compilación](../app/README.md)
 
-La suma SHA-256 del instalador también está adjunta a cada versión reciente en GitHub Releases. Para comprobar una descarga, ejecuta `Get-FileHash .\Vozbit_0.6.8_x64-setup.exe -Algorithm SHA256` y compara el resultado con `SHA256SUMS-v0.6.8.txt` adjunto a esa versión.
+La suma SHA-256 del instalador también está adjunta a cada versión reciente en GitHub Releases. Para comprobar una descarga, ejecuta `Get-FileHash .\Vozbit_0.6.8_x64-setup.exe -Algorithm SHA256` y compara el resultado con [la suma publicada](releases/SHA256SUMS-v0.6.8.txt).
